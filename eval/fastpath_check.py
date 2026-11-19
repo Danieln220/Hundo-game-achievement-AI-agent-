@@ -110,6 +110,14 @@ def main() -> None:
     misses("what's my rarest achievement in Elden Ring?")  # unowned scope → agent
     misses("hi")
     misses("why do I keep abandoning RPGs?")
+    # grouped / time-filtered — no shape answers these (live bug 2026-11-18)
+    misses("How many achievements did I unlock per year? Just the numbers.")
+    misses("how many achievements did I unlock in 2024?")
+    misses("what's my rarest achievement in 2023?")
+    misses("show my unlocks by month")
+    misses("how many achievements have I unlocked this year?")
+    misses("break down my total achievements")
+    misses("chart my overall completion")
 
     # ── speed ────────────────────────────────────────────────────────────────
     t0 = time.perf_counter()

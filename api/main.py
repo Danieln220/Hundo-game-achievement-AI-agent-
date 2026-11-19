@@ -105,6 +105,8 @@ def _sweep_snapshots() -> int:
     cutoff = (datetime.now(timezone.utc) - timedelta(days=SNAPSHOT_TTL_DAYS)).isoformat()
     swept = 0
     for sid in db.stale_snapshots(cutoff):
+        if sid == DEMO_STEAM_ID:
+            continue  # the landing page's /demo/plan needs it; /session refreshes it when stale
         try:
             clear_snapshot(sid)       # blob (object storage) + local cache
             db.delete_snapshot(sid)   # metadata row

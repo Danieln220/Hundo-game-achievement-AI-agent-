@@ -31,7 +31,12 @@ from .graph import _match_owned_game
 _FALLTHROUGH = re.compile(
     r"\b(roadmap|road\s*map|plan|audit|report|how\s+long|how\s+many\s+hours|how\s+do|"
     r"how\s+to|guide|why|compare|versus|vs\.?|friends?|what\s+about|how\s+about|"
-    r"instead|it|that|this\s+one|those|them|they)\b",
+    r"instead|it|that|this\s+one|those|them|they|"
+    # No shape groups or time-filters — "per year" / "in 2024" / "by month" must
+    # reach the agent, not get the all-time number (live bug 2026-11-18). Bare
+    # "last" stays allowed: "last 5 achievements" is the `recent` shape.
+    r"per|break\s*down|(by|each)\s+(year|month|week|day|game)s?|in\s+(19|20)\d\d|"
+    r"(this|last|past)\s+(year|month|week)|over\s+time|trend|chart|graph|plot|visuali[sz]e)\b",
     re.IGNORECASE,
 )
 

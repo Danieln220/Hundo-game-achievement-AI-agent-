@@ -237,6 +237,22 @@ check("worker: a refresh leaves the DB row alone at start", "building" not in _d
  m._sweep_charts, m._sweep_snapshots, m._BUILD_POOL, m.db.get_snapshot, m.db.upsert_snapshot,
  m.db.upsert_user, m.steam_client.get_owned_games) = _saved_fns.values()
 
+# GC never sweeps the demo library (2026-11-18: a quiet month swept it → /demo/plan 404)
+_sv = dict(using=m.db.using_db, stale=m.db.stale_snapshots, clear=m.clear_snapshot,
+           delete=m.db.delete_snapshot, demo=m.DEMO_STEAM_ID)
+_cleared = []
+m.DEMO_STEAM_ID = QID
+m.db.using_db = lambda: True
+m.db.stale_snapshots = lambda cutoff: [QID, QID2]
+m.clear_snapshot = _cleared.append
+m.db.delete_snapshot = lambda s: None
+try:
+    n = m._sweep_snapshots()
+    check("sweep: skips the demo, sweeps the rest", _cleared == [QID2] and n == 1, (_cleared, n))
+finally:
+    (m.db.using_db, m.db.stale_snapshots, m.clear_snapshot, m.db.delete_snapshot,
+     m.DEMO_STEAM_ID) = _sv.values()
+
 from data_layer.library import next_plan
 _lib = {
     "curator": {"closest": {"game": "B", "pct": 75.0, "remaining": 1}},

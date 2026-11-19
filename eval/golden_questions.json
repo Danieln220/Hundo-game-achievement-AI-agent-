@@ -2,7 +2,7 @@
   {
     "id": "q01",
     "question": "How many achievements have I unlocked in total across all games?",
-    "expected": "685",
+    "expected": "691",
     "type": "count"
   },
   {
@@ -50,7 +50,7 @@
   {
     "id": "q08",
     "question": "How many achievements across all my games have hidden descriptions?",
-    "expected": "469",
+    "expected": "471",
     "type": "count"
   },
   {
@@ -76,14 +76,14 @@
   {
     "id": "q12",
     "question": "How many of my games have I made at least some progress on?",
-    "expected": "49",
+    "expected": "50",
     "type": "count",
-    "notes": "49 games with at least 1 achievement unlocked"
+    "notes": "50 games with at least 1 achievement unlocked"
   },
   {
     "id": "q13",
     "question": "What is my average completion percentage across all games with achievements?",
-    "expected": "16.53,16.5,17",
+    "expected": "16.11,16.1",
     "type": "percentage"
   },
   {
@@ -96,9 +96,9 @@
   {
     "id": "q15",
     "question": "What was the most recent achievement I unlocked and in which game?",
-    "expected": "A Rest For The Wicked,Ready or Not",
+    "expected": "Successfully Docked,Euro Truck Simulator 2",
     "type": "lookup",
-    "notes": "Unlocked 2026-06-07"
+    "notes": "Unlocked 2026-07-25"
   },
   {
     "id": "q16",
@@ -116,9 +116,9 @@
   {
     "id": "q18",
     "question": "Which of my games that have at least one achievement unlocked has the lowest completion percentage?",
-    "expected": "Total War: SHOGUN 2",
+    "expected": "Call to Arms",
     "type": "ranking",
-    "notes": "1.89% complete (2/106 achievements)"
+    "notes": "0.81% complete (1/124 achievements)"
   },
   {
     "id": "q19",
@@ -142,9 +142,9 @@
   {
     "id": "q22",
     "question": "Among my games that I have started but not yet fully completed, which one am I the fewest achievements away from finishing?",
-    "expected": "Company of Heroes 3",
+    "expected": "DRAGON BALL Z: KAKAROT",
     "type": "ranking",
-    "notes": "6 achievements remaining"
+    "notes": "9 achievements remaining"
   },
   {
     "id": "q23",
@@ -156,8 +156,8 @@
   {
     "id": "q24",
     "question": "Give me a full audit of my profile",
-    "expected": "685,Finnish Ace",
+    "expected": "691,Finnish Ace",
     "type": "audit",
-    "notes": "Flagship audit: 685 total unlocked, rarest flex Finnish Ace (1.3%)"
+    "notes": "Flagship audit: 691 total unlocked, rarest flex Finnish Ace (1.3%)"
   }
 ]
