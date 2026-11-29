@@ -1,7 +1,15 @@
 """Pure snapshot-directory → DataFrames loader.
 
-Deliberately dependency-free: this module imports ONLY json, pathlib and pandas —
-no config, no dotenv, no storage, no Steam client. That is what lets the sandbox
+Two on-disk formats (24.7a):
+    parquet  — achievements.parquet + unlocks.parquet (+ owned_games.json for games).
+               Written by every build since 24.7a; column files, read straight in.
+    legacy   — schemas.json / achievements.json / global_pct.json (raw Steam JSON).
+               Still read so snapshots built before 24.7a keep working until their
+               weekly rebuild. Delete this path once no legacy snapshot is left.
+
+Deliberately dependency-free: this module imports ONLY json, pathlib and pandas
+(pandas pulls in pyarrow for parquet) — no config, no dotenv, no storage, no Steam
+client. That is what lets the sandbox
 runner (agent/_sandbox_runner.py) load a user's frames under a SCRUBBED
 environment without ever touching secrets or object storage (Step 23.1). The
 parent process hydrates the local snapshot dir first; the child only reads it.
@@ -18,6 +26,13 @@ import json
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa   # pandas' parquet engine — installed with it
+
+# pyarrow's default allocator on Linux (jemalloc) keeps freed memory: loading a
+# 426k-achievement snapshot peaked at 522 MB → OOM in Render's 512 MB box; the
+# system allocator peaks at 211 MB. Set here because the API AND the sandbox
+# child both import this module before any parquet I/O (24.7a, measured in the image).
+pa.set_memory_pool(pa.system_memory_pool())
 
 # Column order AND dtype are part of the contract. The dtypes matter even for
 # EMPTY frames: a column-less/object-typed empty `achieved` makes
@@ -41,8 +56,13 @@ def _read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def _typed(rows: list[dict], dtypes: dict[str, str]) -> pd.DataFrame:
-    """DataFrame with the contract's columns AND dtypes, empty or not. If Steam
+ACHIEVEMENTS_PARQUET = "achievements.parquet"   # contract columns + "icon" (library only)
+UNLOCKS_PARQUET = "unlocks.parquet"
+
+
+def _typed(rows, dtypes: dict[str, str]) -> pd.DataFrame:
+    """DataFrame with the contract's columns AND dtypes, empty or not. `rows` is a
+    list of dicts or a DataFrame (extra columns are dropped). If Steam
     ever ships a value that can't be cast (e.g. a null playtime), keep the
     untyped frame rather than fail the whole profile — non-empty frames get the
     right natural dtypes anyway; the cast is what makes EMPTY frames correct."""
@@ -55,19 +75,8 @@ def _typed(rows: list[dict], dtypes: dict[str, str]) -> pd.DataFrame:
         return df
 
 
-def frames_from_dir(snap: Path | str) -> dict[str, pd.DataFrame]:
-    """Build the three frames from the four snapshot JSON files in `snap`.
-    Missing files yield empty, correctly-typed frames (explicit columns — an
-    empty library must not produce a column-less DataFrame)."""
-    snap = Path(snap)
-    raw_owned = _read_json(snap / "owned_games.json")
-    games_list = raw_owned.get("response", {}).get("games", [])
-
-    schemas = _read_json(snap / "schemas.json")
-    ach_data = _read_json(snap / "achievements.json")
-    pct_data = _read_json(snap / "global_pct.json")
-
-    games_df = _typed(
+def _games_frame(games_list: list[dict]) -> pd.DataFrame:
+    return _typed(
         [
             {
                 "appid":    g["appid"],
@@ -78,6 +87,32 @@ def frames_from_dir(snap: Path | str) -> dict[str, pd.DataFrame]:
         ],
         GAMES_DTYPES,
     )
+
+
+def frames_from_dir(snap: Path | str) -> dict[str, pd.DataFrame]:
+    """Build the three frames from the four snapshot JSON files in `snap`.
+    Missing files yield empty, correctly-typed frames (explicit columns — an
+    empty library must not produce a column-less DataFrame)."""
+    snap = Path(snap)
+    raw_owned = _read_json(snap / "owned_games.json")
+    games_list = raw_owned.get("response", {}).get("games", [])
+
+    ach_p, unl_p = snap / ACHIEVEMENTS_PARQUET, snap / UNLOCKS_PARQUET
+    if ach_p.exists() and unl_p.exists():
+        return {
+            "games":          _games_frame(games_list),
+            "achievements":   _typed(pd.read_parquet(ach_p, columns=ACHIEVEMENTS_COLUMNS),
+                                     ACHIEVEMENTS_DTYPES),   # "icon" stays on disk
+            "player_unlocks": _typed(pd.read_parquet(unl_p, columns=PLAYER_UNLOCKS_COLUMNS),
+                                     PLAYER_UNLOCKS_DTYPES),
+        }
+
+    # ---- legacy JSON snapshot (pre-24.7a) ----
+    schemas = _read_json(snap / "schemas.json")
+    ach_data = _read_json(snap / "achievements.json")
+    pct_data = _read_json(snap / "global_pct.json")
+
+    games_df = _games_frame(games_list)
 
     ach_rows: list[dict] = []
     unlock_rows: list[dict] = []

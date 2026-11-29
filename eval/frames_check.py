@@ -94,6 +94,28 @@ try:
           abs(ach.loc["A1", "rarity_pct"] - 61.5) < 1e-9 and abs(ach.loc["A2", "rarity_pct"] - 3.25) < 1e-9)
     check("tiny snapshot: hidden is bool", bool(ach.loc["A2", "hidden"]) is True and bool(ach.loc["A1", "hidden"]) is False)
     check("tiny snapshot: header_stats", header_stats(f) == {"games": 1, "unlocked": 1, "total": 2, "perfect": 0}, str(header_stats(f)))
+
+    # ---- 24.7a parquet format: same frames as the legacy JSON, and it wins ----
+    legacy = f
+    legacy["achievements"].assign(icon="x.jpg").to_parquet(d2 / "achievements.parquet", index=False)
+    legacy["player_unlocks"].to_parquet(d2 / "unlocks.parquet", index=False)
+    (d2 / "schemas.json").write_text("{}")   # if legacy JSON were read, rows would vanish
+    pq = frames_from_dir(d2)
+    ok, why = dtypes_ok(pq)
+    check("parquet snapshot: contract dtypes", ok, why)
+    check("parquet snapshot: same rows as legacy, icon column dropped",
+          all(pq[k].reset_index(drop=True).equals(legacy[k].reset_index(drop=True)) for k in pq),
+          str(list(pq["achievements"].columns)))
+
+    d3 = tmp / "pq_empty"; d3.mkdir()
+    (d3 / "owned_games.json").write_text(json.dumps({"response": {"games": []}}))
+    empty = frames_from_dir(tmp / "missing")
+    empty["achievements"].assign(icon=pd.Series(dtype="str")).to_parquet(d3 / "achievements.parquet", index=False)
+    empty["player_unlocks"].to_parquet(d3 / "unlocks.parquet", index=False)
+    pe = frames_from_dir(d3)
+    ok, why = dtypes_ok(pe)
+    check("empty parquet snapshot: typed, zero rows", ok and all(len(v) == 0 for v in pe.values()), why)
+    check("empty parquet snapshot: header_stats works", header_stats(pe)["total"] == 0)
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

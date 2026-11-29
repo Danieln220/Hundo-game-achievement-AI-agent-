@@ -10,7 +10,7 @@ import re
 
 import pandas as pd
 
-from .snapshot import load_frames, load_schemas
+from .snapshot import load_frames, load_icons
 
 _RAREST_N = 6
 _QUICK_N = 6
@@ -19,16 +19,8 @@ _BEATABLE_N = 8
 
 
 def _icon_map(steam_id: str) -> dict:
-    """{(appid, api_name): icon_url} from the raw schema."""
-    out = {}
-    for appid_str, sch in load_schemas(steam_id).items():
-        try:
-            appid = int(appid_str)
-        except (TypeError, ValueError):
-            continue
-        for a in sch.get("game", {}).get("availableGameStats", {}).get("achievements", []):
-            out[(appid, a.get("name", ""))] = a.get("icon", "")
-    return out
+    """{(appid, api_name): icon_url} — parquet icon column or legacy raw schema."""
+    return load_icons(steam_id)
 
 
 def _pct(v) -> float | None:

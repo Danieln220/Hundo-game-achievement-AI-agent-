@@ -1,42 +1,55 @@
-"""Fetch a user's Steam data, cache to JSON, and load it into DataFrames.
+"""Fetch a user's Steam data, cache it, and load it into DataFrames.
 
 Multi-user: each user's snapshot lives in its own dir, keyed by SteamID64:
-    data/snapshot/<steam_id>/owned_games.json
-    data/snapshot/<steam_id>/schemas.json       {appid: GetSchemaForGame}
-    data/snapshot/<steam_id>/achievements.json  {appid: GetPlayerAchievements}
-    data/snapshot/<steam_id>/global_pct.json    {appid: GetGlobalAchievementPercentages}
+    data/snapshot/<steam_id>/achievements.parquet  achievement rows (+ icon column)
+    data/snapshot/<steam_id>/unlocks.parquet       the player's unlock rows
+    data/snapshot/<steam_id>/meta.json             build provenance
+    data/snapshot/<steam_id>/owned_games.json      GetOwnedGames — readiness marker
+Snapshots built before 24.7a hold raw Steam JSON instead (schemas.json /
+achievements.json / global_pct.json); frames.py still reads those.
 
 Build against a frozen snapshot: reproducible runs, stable eval, no API hammering.
 A legacy flat layout (files directly under data/snapshot/) is still honoured for
 the default STEAM_ID so the existing eval keeps working untouched.
 """
+import itertools
 import json
 import shutil
+import subprocess
+import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 
 from config import SNAPSHOT_DIR, STEAM_ID, SNAPSHOT_LOCK_TTL, SNAPSHOT_WAIT_MAX
 from . import steam_client
 from . import storage
 from . import cache
-from .frames import frames_from_dir
+from .frames import (frames_from_dir, ACHIEVEMENTS_PARQUET, UNLOCKS_PARQUET,
+                     ACHIEVEMENTS_DTYPES, PLAYER_UNLOCKS_DTYPES)
 
 # Bounded so we fetch fast without tripping Steam's rate limits. Each game needs
 # 3 calls, so a big library = hundreds of calls; more workers = shorter wall time.
 _FETCH_WORKERS = 16
 
-# The four files that make up one user's snapshot. data/snapshot/<id>/ is the
+# The files that make up one user's snapshot. data/snapshot/<id>/ is the
 # local cache; in Supabase mode it also mirrors to the "snapshots" bucket under
 # the same <id>/<file> key. The local dir is just a regenerable cache then.
 # owned_games.json is LAST — it's the readiness marker (has_snapshot checks it),
 # so it must be written/uploaded only after the per-game files exist (no
 # half-built snapshot ever looks "ready" to a concurrent reader).
-_SNAP_FILES = ("schemas.json", "achievements.json", "global_pct.json", "meta.json",
-               "owned_games.json")
+_SNAP_FILES = (ACHIEVEMENTS_PARQUET, UNLOCKS_PARQUET, "meta.json", "owned_games.json")
+# Pre-24.7a raw-JSON snapshot files: still hydrated + read (frames.py) so old
+# snapshots keep working; deleted when that user's snapshot is rebuilt.
+# ponytail: remove once no legacy snapshot is left (~a month after deploy).
+_LEGACY_FILES = ("schemas.json", "achievements.json", "global_pct.json")
 
 # A build that lost more than this share of its per-game calls (after a retry
 # pass) is INCOMPLETE — we fail it instead of freezing the gaps into a snapshot
@@ -44,19 +57,54 @@ _SNAP_FILES = ("schemas.json", "achievements.json", "global_pct.json", "meta.jso
 # few failures are recorded in meta.json and re-fetched on the next build.
 _MAX_FAILED_SHARE = 0.10
 
+# A game's achievement schema + global unlock % belong to the GAME, not the
+# player, so one fetch serves every user who owns it (24.1). Shared via Redis
+# (in-memory in dev); only the player's own unlocks are fetched per user.
+# Global % may be up to 3 days old — rarity barely moves day to day.
+_SHARED_TTL = {"schema": 14 * 86400, "pct": 3 * 86400}
+_SCHEMA_FIELDS = ("name", "displayName", "description", "hidden", "icon")
+
+# Hard ceiling on games fetched per build: collectors own 10,000–40,000 games and
+# ONE such build could spend most of the 100k/day Steam key. The most-played games
+# are kept (unplayed games have no unlocks to show).
+# ponytail: playtime-ranked cut; a profile with hidden playtime gets an arbitrary
+# 2,000 — revisit if real hunters hit the cap.
+_MAX_FETCH_GAMES = 2000
+
+
+def _shared_key(kind: str, appid: int) -> str:
+    return f"game:{kind}:v1:{appid}"
+
+
+def _trim_schema(schema: dict) -> dict:
+    """Keep only the fields frames.py / library.py read, in the same nested shape
+    (keeps the shared cache and the per-user schemas.json small)."""
+    achs = ((schema.get("game") or {}).get("availableGameStats") or {}).get("achievements") or []
+    return {"game": {"availableGameStats": {"achievements": [
+        {k: a[k] for k in _SCHEMA_FIELDS if k in a} for a in achs]}}}
+
 
 def _snap_key(steam_id: str, fname: str) -> str:
     return f"{steam_id}/{fname}"
 
 
 def _upload_snapshot(steam_id: str) -> None:
-    """Mirror the locally-built snapshot up to object storage (Supabase mode)."""
+    """Mirror the locally-built snapshot up to object storage (Supabase mode),
+    then drop any pre-24.7a JSON files the bucket still holds for this user."""
     out = _user_dir(steam_id)
     for f in _SNAP_FILES:
         p = out / f
         if p.exists():
             storage.put("snapshots", _snap_key(steam_id, f), p.read_bytes(),
-                        content_type="application/json")
+                        content_type="application/json" if f.endswith(".json")
+                        else "application/octet-stream")
+    for f in _LEGACY_FILES:
+        key = _snap_key(steam_id, f)
+        try:
+            if storage.exists("snapshots", key):
+                storage.delete("snapshots", key)
+        except Exception:
+            pass
 
 
 def _ensure_local_cache(steam_id: str) -> None:
@@ -70,7 +118,7 @@ def _ensure_local_cache(steam_id: str) -> None:
     if not storage.exists("snapshots", _snap_key(steam_id, "owned_games.json")):
         return  # nothing stored remotely yet
     out.mkdir(parents=True, exist_ok=True)
-    for f in _SNAP_FILES:
+    for f in _SNAP_FILES + _LEGACY_FILES:
         key = _snap_key(steam_id, f)
         if storage.exists("snapshots", key):
             (out / f).write_bytes(storage.get("snapshots", key))
@@ -80,14 +128,41 @@ def _ensure_local_cache(steam_id: str) -> None:
 DEFAULT_MAX_AGE_DAYS = 7
 
 
-def load_schemas(steam_id: str = STEAM_ID) -> dict:
-    """Raw GetSchemaForGame payloads keyed by appid (str). Used by the library view
-    for achievement icons — NOT part of the agent's fixed 3-frame contract, so it
-    lives here as a separate read. Hydrates the local cache first (Supabase mode)."""
+# Every achievement icon Steam returns starts with this (100% of a 426k-achievement
+# library). Parquet stores only the rest — the icon column was the build's biggest
+# (~135 MB of the final sort for that library); load_icons() puts it back.
+_ICON_PREFIX = "https://steamcdn-a.akamaihd.net/steamcommunity/public/images/apps/"
+
+
+def _short_icon(url: str) -> str:
+    return url[len(_ICON_PREFIX):] if url.startswith(_ICON_PREFIX) else url
+
+
+def _full_icon(v: str) -> str:
+    return _ICON_PREFIX + v if v and "://" not in v else v
+
+
+def load_icons(steam_id: str = STEAM_ID) -> dict:
+    """{(appid, api_name): icon_url} for the library view. Icons are NOT part of
+    the agent's fixed 3-frame contract, so they're a separate read: the "icon"
+    column of achievements.parquet, or the raw schema of a legacy snapshot.
+    Hydrates the local cache first (Supabase mode)."""
     _ensure_local_cache(str(steam_id))
     snap = _resolve_snapshot_dir(str(steam_id))
-    p = snap / "schemas.json"
-    return json.loads(p.read_text()) if p.exists() else {}
+    p = snap / ACHIEVEMENTS_PARQUET
+    if p.exists():
+        df = pd.read_parquet(p, columns=["appid", "api_name", "icon"])
+        return dict(zip(zip(df["appid"].astype(int), df["api_name"]), map(_full_icon, df["icon"])))
+    out = {}
+    legacy = snap / "schemas.json"
+    for appid_str, sch in (json.loads(legacy.read_text()) if legacy.exists() else {}).items():
+        try:
+            appid = int(appid_str)
+        except (TypeError, ValueError):
+            continue
+        for a in sch.get("game", {}).get("availableGameStats", {}).get("achievements", []):
+            out[(appid, a.get("name", ""))] = a.get("icon", "")
+    return out
 
 
 PRIVATE_PROFILE_MSG = (
@@ -181,7 +256,7 @@ def clear_snapshot(steam_id: str = STEAM_ID) -> bool:
         shutil.rmtree(user_dir)
         removed = True
     if storage.using_supabase():
-        for f in _SNAP_FILES:
+        for f in _SNAP_FILES + _LEGACY_FILES:
             if storage.exists("snapshots", _snap_key(str(steam_id), f)):
                 try:
                     storage.delete("snapshots", _snap_key(str(steam_id), f))
@@ -199,30 +274,197 @@ class SnapshotIncompleteError(RuntimeError):
     """Too many per-game Steam calls failed — the snapshot would have silent gaps."""
 
 
-def _fetch_one(kind: str, steam_id: str, appid: int) -> tuple[str, int, dict, bool]:
+def _fetch_one(kind: str, steam_id: str, appid: int) -> tuple[str, int, dict, bool, bool]:
     """Fetch a single endpoint for one game. Tagged by `kind` so results can be
     regrouped after running through the thread pool. The 4th element is `ok`:
     False means the CALL FAILED (vs. a legitimately empty payload, e.g. a game
     with no achievements) — the caller counts those instead of silently keeping
-    the gap (23.3a)."""
+    the gap (23.3a). The 5th is `cached`: served from the shared game cache
+    without calling Steam (24.1). Failures are never cached."""
+    key = _shared_key(kind, appid) if kind in _SHARED_TTL else None
+    if key:
+        hit = cache.get(key)
+        if hit is not None:
+            try:
+                return kind, appid, json.loads(hit), True, True
+            except ValueError:
+                pass
     try:
         if kind == "schema":
-            return kind, appid, steam_client.get_schema_for_game(appid), True
-        if kind == "ach":
-            return kind, appid, steam_client.get_player_achievements(steam_id, appid), True
-        if kind == "pct":
-            return kind, appid, steam_client.get_global_achievement_pct(appid), True
+            data = _trim_schema(steam_client.get_schema_for_game(appid))
+        elif kind == "ach":
+            data = steam_client.get_player_achievements(steam_id, appid)
+        else:
+            data = steam_client.get_global_achievement_pct(appid)
     except Exception as exc:
         print(f"  [fetch] {kind} {appid} failed: {type(exc).__name__}: {str(exc)[:120]}")
-    return kind, appid, {}, False
+        return kind, appid, {}, False, False
+    if key:
+        cache.set(key, json.dumps(data, separators=(",", ":")), _SHARED_TTL[kind])
+    return kind, appid, data, True, False
+
+
+_ARROW = {"int64": pa.int64(), "str": pa.string(), "float64": pa.float64(), "bool": pa.bool_()}
+_CHUNK_ROWS = 25_000   # rows held in Python before a chunk is written to disk
+
+
+def _float(v):
+    """Global % arrives as a number or a STRING ('31.1'); junk → null (NaN)."""
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+class _Sink:
+    """One parquet file written in chunks (24.7a). Rows collect in column lists and
+    every _CHUNK_ROWS they go to disk, so build memory stays flat however big the
+    library is (holding all rows as Python objects peaked at ~650 MB for a
+    426k-achievement hunter). Writes go to `<file>.tmp`; finish() renames it into
+    place only after the build has passed its failure check, abort() deletes it —
+    a failed rebuild never leaves half-written files beside the old snapshot.
+    `_g`/`_i` (library position, position within the game) carry the deterministic
+    order through the chunks (arrival order is random); finish() sorts on them and
+    drops them, so the published file is in library → achievement order."""
+
+    def __init__(self, path: Path, dtypes: dict):
+        self.path, self.tmp = path, path.with_name(path.name + ".tmp")
+        self.sorted = path.with_name(path.name + ".sorted.tmp")
+        self.schema = pa.schema([(k, _ARROW[v]) for k, v in
+                                 {"_g": "int64", "_i": "int64", **dtypes}.items()])
+        self.cols = {k: [] for k in self.schema.names}
+        self.writer = None
+
+    def maybe_flush(self) -> None:
+        if len(self.cols["_g"]) >= _CHUNK_ROWS:
+            self._flush()
+
+    def _flush(self) -> None:
+        if not self.cols["_g"]:
+            return
+        if "rarity_pct" in self.cols:
+            self.cols["rarity_pct"] = [_float(v) for v in self.cols["rarity_pct"]]
+        table = pa.Table.from_pydict(self.cols, schema=self.schema)
+        self.cols = {k: [] for k in self.schema.names}
+        if self.writer is None:
+            self.writer = pq.ParquetWriter(self.tmp, self.schema)
+        self.writer.write_table(table)
+
+    def finish(self) -> None:
+        self._flush()
+        if self.writer is None:                 # no rows at all: an empty, typed file
+            self.writer = pq.ParquetWriter(self.tmp, self.schema)
+        self.writer.close()
+        self._sort_into_place()
+
+    def _sort_into_place(self) -> None:
+        """Rows landed in ARRIVAL order; publish them in library order, ONCE, so
+        readers (every sandbox spawn) just read (sorting on read: +75 MB per load).
+        Never loads the whole table — that alone was +150–200 MB, the build's peak.
+        Arrival is nearly in library order (work is queued that way) and one game's
+        rows always sit in one chunk, so each output slice of ~_CHUNK_ROWS rows only
+        reads the chunks whose _g range (parquet min/max stats) overlaps it.
+        Memory: one slice + one chunk, whatever the library size."""
+        f = pq.ParquetFile(self.tmp)
+        g = f.read(columns=["_g"]).column(0).to_numpy()
+        stats = [f.metadata.row_group(i).column(0).statistics for i in range(f.num_row_groups)]
+        out_schema = pa.schema([fld for fld in self.schema if fld.name not in ("_g", "_i")])
+        keys = [("_g", "ascending"), ("_i", "ascending")]
+        with pq.ParquetWriter(self.sorted, out_schema) as w:
+            if len(g):
+                cum = np.cumsum(np.bincount(g))
+                cuts = np.searchsorted(cum, np.arange(_CHUNK_ROWS, cum[-1], _CHUNK_ROWS)) + 1
+                bounds = sorted({0, len(cum), *cuts.tolist()})
+                for lo, hi in zip(bounds, bounds[1:]):
+                    parts = []
+                    for i, st in enumerate(stats):
+                        if st.min < hi and st.max >= lo:
+                            rg = f.read_row_group(i)
+                            parts.append(rg.filter(pc.and_(pc.greater_equal(rg["_g"], lo),
+                                                           pc.less(rg["_g"], hi))))
+                    piece = pa.concat_tables(parts)
+                    w.write_table(piece.take(pc.sort_indices(piece, sort_keys=keys))
+                                  .drop_columns(["_g", "_i"]))
+        del g, f
+        self.tmp.unlink()
+        self.sorted.replace(self.path)
+
+    def abort(self) -> None:
+        if self.writer is not None:
+            self.writer.close()
+        self.tmp.unlink(missing_ok=True)
+        self.sorted.unlink(missing_ok=True)
+
+
+class _Rows:
+    """Turns each game's Steam payload into rows the moment it arrives (then the
+    payload is dropped). A game's achievement rows need BOTH its schema and its
+    global %, so whichever arrives first waits in `pending` until its pair does."""
+
+    def __init__(self, appids: list[int], out: Path):
+        self.pos = {a: i for i, a in enumerate(appids)}
+        self.ach = _Sink(out / ACHIEVEMENTS_PARQUET, {**ACHIEVEMENTS_DTYPES, "icon": "str"})
+        self.unl = _Sink(out / UNLOCKS_PARQUET, PLAYER_UNLOCKS_DTYPES)
+        self.pending: dict[int, dict] = {}
+
+    def add(self, kind: str, appid: int, data: dict) -> None:
+        if kind == "ach":
+            self._unlocks(appid, data)
+            return
+        p = self.pending.setdefault(appid, {})
+        p[kind] = data
+        if len(p) == 2:
+            self._achievements(appid, self.pending.pop(appid))
+
+    def _achievements(self, appid: int, p: dict) -> None:
+        achs = (((p.get("schema") or {}).get("game") or {}).get("availableGameStats") or {}) \
+            .get("achievements") or []
+        pct = {a.get("name"): a.get("percent") for a in
+               ((p.get("pct") or {}).get("achievementpercentages") or {}).get("achievements") or []}
+        g, c = self.pos[appid], self.ach.cols
+        for i, a in enumerate(achs):
+            name = a.get("name", "")
+            c["_g"].append(g); c["_i"].append(i); c["appid"].append(appid)
+            c["api_name"].append(name)
+            c["display_name"].append(a.get("displayName", ""))
+            c["description"].append(a.get("description", ""))
+            c["rarity_pct"].append(pct.get(name))
+            c["hidden"].append(bool(a.get("hidden", 0)))
+            c["icon"].append(_short_icon(a.get("icon", "")))
+        self.ach.maybe_flush()
+
+    def _unlocks(self, appid: int, data: dict) -> None:
+        g, c = self.pos[appid], self.unl.cols
+        for i, a in enumerate(((data or {}).get("playerstats") or {}).get("achievements") or []):
+            c["_g"].append(g); c["_i"].append(i); c["appid"].append(appid)
+            c["api_name"].append(a.get("apiname", ""))
+            c["achieved"].append(bool(a.get("achieved", 0)))
+            c["unlock_time"].append(a.get("unlocktime", 0) or 0)
+        self.unl.maybe_flush()
+
+    def finish(self) -> None:
+        """Games whose schema or global % never arrived (failed twice): emit what
+        exists — a schema without % gives rows with unknown rarity, a % without a
+        schema gives nothing (the schema defines the achievements). Then publish."""
+        for appid, p in self.pending.items():
+            self._achievements(appid, p)
+        self.pending = {}
+        self.ach.finish()
+        self.unl.finish()
+
+    def abort(self) -> None:
+        self.ach.abort()
+        self.unl.abort()
 
 
 def build_snapshot(steam_id: str = STEAM_ID, progress_cb=None, owned: dict | None = None) -> None:
-    """Fetch one user's Steam data concurrently and write 4 JSON files into
-    data/snapshot/<steam_id>/. Raises PrivateProfileError if the profile is private.
+    """Fetch one user's Steam data concurrently and write the snapshot files
+    (_SNAP_FILES) into data/snapshot/<steam_id>/. Raises PrivateProfileError if
+    the profile is private.
 
     `progress_cb(done, total)` is called as calls complete, so a UI can show a
-    live progress bar (total = number of games * 3 endpoints).
+    live progress bar (total = games WITH achievements * 3 endpoints; shared-cache
+    hits complete instantly).
     `owned` = an already-fetched GetOwnedGames payload (the API's up-front
     privacy check) so the build doesn't repeat that call."""
     steam_id = str(steam_id)
@@ -238,68 +480,100 @@ def build_snapshot(steam_id: str = STEAM_ID, progress_cb=None, owned: dict | Non
     if games is None:
         raise PrivateProfileError(PRIVATE_PROFILE_MSG)
 
-    print(f"Found {len(games)} games. Fetching per-game data ({_FETCH_WORKERS} workers)...")
+    # Only games with achievements/stats need per-game calls (24.1): hunters own
+    # 1,000+ games and most have none. Skipped games keep empty payloads — the same
+    # thing a game without achievements produced before. Safety net: if Steam sends
+    # the flag for NO game (format change), fetch everything as before.
+    appids = [g["appid"] for g in games]
+    fetch_games = [g for g in games if g.get("has_community_visible_stats")] or games
+    over_cap = max(0, len(fetch_games) - _MAX_FETCH_GAMES)
+    if over_cap:
+        fetch_games = sorted(fetch_games, key=lambda g: g.get("playtime_forever") or 0,
+                             reverse=True)[:_MAX_FETCH_GAMES]
+    fetch_ids = [g["appid"] for g in fetch_games]
+    print(f"Found {len(games)} games, {len(fetch_ids)} to fetch"
+          f"{f' ({over_cap} least-played skipped by the cap)' if over_cap else ''}. "
+          f"Fetching per-game data ({_FETCH_WORKERS} workers)...")
 
     # Flatten every (game, endpoint) into an independent unit so all calls — not
     # just one per game — share the worker pool. Big libraries finish far sooner.
-    appids = [g["appid"] for g in games]
-    schemas      = {a: {} for a in appids}
-    achievements = {a: {} for a in appids}
-    global_pct   = {a: {} for a in appids}
-    buckets = {"schema": schemas, "ach": achievements, "pct": global_pct}
+    rows = _Rows(appids, out)
 
-    work = [(kind, a) for a in appids for kind in ("schema", "ach", "pct")]
-    total = len(work)
-    done = 0
+    # Rows stream to <file>.tmp during the fetch; ANY failure (Steam, lost lock,
+    # incomplete build) deletes them so a half-written snapshot never lands.
+    try:
+        work = [(kind, a) for a in fetch_ids for kind in ("schema", "ach", "pct")]
+        total = len(work)
+        done = 0
+        cached_hits = 0
 
-    failed: list[tuple[str, int]] = []
-    with ThreadPoolExecutor(max_workers=_FETCH_WORKERS) as pool:
-        futures = [pool.submit(_fetch_one, kind, steam_id, a) for kind, a in work]
-        for fut in as_completed(futures):
-            kind, appid, data, ok = fut.result()
-            buckets[kind][appid] = data
-            if not ok:
-                failed.append((kind, appid))
-            done += 1
-            if progress_cb:
-                progress_cb(done, total)
-            if done % 30 == 0 or done == total:
-                print(f"  {done}/{total} calls done")
+        failed: list[tuple[str, int]] = []
+        with ThreadPoolExecutor(max_workers=_FETCH_WORKERS) as pool:
+            # A finished Future holds its parsed Steam payload until it's turned into
+            # rows. Keep only 2×workers in flight: with everything submitted at once,
+            # fast responses (shared-cache hits, a slow 0.1-CPU main thread) piled up
+            # unprocessed — the fetch phase swung 195 → 371 MB for a 426k library.
+            todo, pending = iter(work), set()
+            while True:
+                for kind, a in itertools.islice(todo, 2 * _FETCH_WORKERS - len(pending)):
+                    pending.add(pool.submit(_fetch_one, kind, steam_id, a))
+                if not pending:
+                    break
+                finished, pending = wait(pending, return_when=FIRST_COMPLETED)
+                for fut in finished:
+                    kind, appid, data, ok, cached = fut.result()
+                    cached_hits += cached
+                    if ok:
+                        rows.add(kind, appid, data)
+                    else:
+                        failed.append((kind, appid))
+                    done += 1
+                    if progress_cb:
+                        progress_cb(done, total)
+                    if done % 30 == 0 or done == total:
+                        print(f"  {done}/{total} calls done")
+                del finished, fut, data
 
-    # One retry pass over the failures (Steam 429s/5xx cluster in bursts; the
-    # session already backed off, so a second try minutes later usually lands).
-    if failed:
-        print(f"  retrying {len(failed)} failed calls...")
-        retry_work, failed = failed, []
-        with ThreadPoolExecutor(max_workers=max(2, _FETCH_WORKERS // 4)) as pool:
-            for kind, appid, data, ok in pool.map(
-                    lambda ka: _fetch_one(ka[0], steam_id, ka[1]), retry_work):
-                if ok:
-                    buckets[kind][appid] = data
-                else:
-                    failed.append((kind, appid))
-                if progress_cb:
-                    progress_cb(done, total)   # heartbeat the build lock
+        # One retry pass over the failures (Steam 429s/5xx cluster in bursts; the
+        # session already backed off, so a second try minutes later usually lands).
+        if failed:
+            print(f"  retrying {len(failed)} failed calls...")
+            retry_work, failed = failed, []
+            with ThreadPoolExecutor(max_workers=max(2, _FETCH_WORKERS // 4)) as pool:
+                for kind, appid, data, ok, _ in pool.map(
+                        lambda ka: _fetch_one(ka[0], steam_id, ka[1]), retry_work):
+                    if ok:
+                        rows.add(kind, appid, data)
+                    else:
+                        failed.append((kind, appid))
+                    if progress_cb:
+                        progress_cb(done, total)   # heartbeat the build lock
 
-    # Fail LOUDLY rather than store a snapshot with silent holes: a user whose
-    # build half-failed would otherwise see wrong totals for SNAPSHOT_TTL_DAYS.
-    if total and len(failed) / total > _MAX_FAILED_SHARE:
-        raise SnapshotIncompleteError(
-            f"{len(failed)} of {total} Steam calls failed ({len(failed) / total:.0%}) — "
-            "Steam may be rate-limiting or down. Please try again in a few minutes."
-        )
-    if failed:
-        print(f"  {len(failed)} calls still failing — recorded for the next build")
+        # Fail LOUDLY rather than store a snapshot with silent holes: a user whose
+        # build half-failed would otherwise see wrong totals for SNAPSHOT_TTL_DAYS.
+        if total and len(failed) / total > _MAX_FAILED_SHARE:
+            raise SnapshotIncompleteError(
+                f"{len(failed)} of {total} Steam calls failed ({len(failed) / total:.0%}) — "
+                "Steam may be rate-limiting or down. Please try again in a few minutes."
+            )
+        if failed:
+            print(f"  {len(failed)} calls still failing — recorded for the next build")
 
-    (out / "schemas.json").write_text(json.dumps(schemas, indent=2))
-    (out / "achievements.json").write_text(json.dumps(achievements, indent=2))
-    (out / "global_pct.json").write_text(json.dumps(global_pct, indent=2))
+        rows.finish()
+    except BaseException:
+        rows.abort()
+        raise
+    del rows
+    for f in _LEGACY_FILES:                   # a rebuilt legacy snapshot drops its JSON
+        (out / f).unlink(missing_ok=True)
     # Build provenance: which calls are still missing (re-fetched next build) and
     # how complete this snapshot is. Read by meta() / the /session "last updated".
     (out / "meta.json").write_text(json.dumps({
         "built_at": time.time(),
         "games": len(games),
         "calls": total,
+        "cached": cached_hits,
+        "over_cap": over_cap,
         "failed": [[k, a] for k, a in failed],
     }, indent=2))
     # owned_games.json is written LAST and is the readiness marker (has_snapshot
@@ -313,6 +587,115 @@ def build_snapshot(steam_id: str = STEAM_ID, progress_cb=None, owned: dict | Non
         print(f"Snapshot mirrored to object storage ({storage._SB_BUCKETS['snapshots']}/{steam_id}/)")
 
     print(f"Snapshot complete — {len(games)} games, {len(_SNAP_FILES)} files in {out}/")
+
+
+# ---- the build runs in its OWN process (24.7a-2) ---------------------------
+# glibc never hands a big build's freed memory back: after a 426k-achievement
+# build the API process stayed at ~400 MB (of Render's 512) — fragmentation, not a
+# leak — and the next sandbox child OOM-killed the box. A child process returns
+# everything to the OS when it exits. Lock, heartbeat and status stay in the API;
+# the child just runs build_snapshot() and reports over stdout.
+_PROGRESS, _ERROR = "@@progress ", "@@error "
+_CHILD_ERRORS = {c.__name__: c for c in (PrivateProfileError, SnapshotIncompleteError)}
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class BuildProcessKilled(RuntimeError):
+    """The child died from a signal — on Render that's the OOM killer."""
+
+
+def _child_cmd(steam_id: str) -> list[str]:
+    return [sys.executable, "-u", "-m", "data_layer.snapshot", "--child", str(steam_id)]
+
+
+def _build_in_subprocess(steam_id: str, progress_cb=None, owned: dict | None = None) -> None:
+    """Run build_snapshot in a child. Progress lines feed progress_cb (the lock
+    heartbeat — if it raises, e.g. LockLostError, the child is killed); other
+    output is forwarded to our logs; the child's error comes back as the same
+    exception type. The child inherits the env: it needs Steam/storage/Redis."""
+    proc = subprocess.Popen(_child_cmd(steam_id), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            text=True, encoding="utf-8", errors="replace", cwd=str(_PROJECT_ROOT))
+    err = None
+    try:
+        proc.stdin.write(json.dumps(owned) if owned is not None else "")
+        proc.stdin.close()
+        for line in proc.stdout:
+            if line.startswith(_PROGRESS):
+                if progress_cb:
+                    progress_cb(*map(int, line[len(_PROGRESS):].split()))
+            elif line.startswith(_ERROR):
+                err = json.loads(line[len(_ERROR):])
+            else:
+                print(line, end="")
+        rc = proc.wait()
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    if rc:
+        if err:
+            raise _CHILD_ERRORS.get(err["type"], RuntimeError)(err["msg"])
+        raise (BuildProcessKilled if rc < 0 else RuntimeError)(
+            f"The snapshot build process died (exit {rc}) — possibly out of memory.")
+
+
+def _build_child_retrying(steam_id: str, progress_cb=None, owned: dict | None = None) -> None:
+    """When memory runs out the kernel kills the LARGEST process — now the build
+    child, not the API (24.7a-2). That happens only if a big build's peak meets a
+    sandbox question (measured: 426k-achievement build + question, 512 MB). One
+    retry turns that rare collision into a slightly slower build, not an error."""
+    try:
+        _build_in_subprocess(steam_id, progress_cb, owned)
+    except BuildProcessKilled as e:
+        print(f"  {e} — retrying once")
+        time.sleep(5)
+        _build_in_subprocess(steam_id, progress_cb, owned)
+
+
+def _child_main(steam_id: str) -> None:
+    """`python -m data_layer.snapshot --child <steam_id>`: owned payload (or
+    nothing) on stdin, progress + error lines on stdout (see _build_in_subprocess)."""
+    raw = sys.stdin.read()
+    try:
+        build_snapshot(steam_id, owned=json.loads(raw) if raw.strip() else None,
+                       progress_cb=lambda d, t: print(f"{_PROGRESS}{d} {t}", flush=True))
+    except BaseException as e:   # noqa: BLE001 — report every failure to the parent
+        print(_ERROR + json.dumps({"type": type(e).__name__, "msg": str(e)}), flush=True)
+        sys.exit(1)
+
+
+# Big builds take ~250 MB each even in a child; three hunters signing up at once
+# would OOM the box. Small libraries never wait. ponytail: per-process semaphore —
+# fine for one uvicorn worker; a Redis lock if the API ever runs several.
+_BIG_BUILD_GAMES = 500            # games with achievements (a 426k-ach hunter: 1,859)
+_BIG_BUILD_SLOT = threading.Semaphore(1)
+
+
+def _games_to_fetch(steam_id: str, owned: dict | None) -> int | None:
+    """Games with achievements, from the payload or the previous local snapshot."""
+    if owned is None:
+        try:
+            owned = json.loads((_user_dir(steam_id) / "owned_games.json").read_text())
+        except (OSError, ValueError):
+            return None
+    games = owned.get("response", {}).get("games") or []
+    return sum(1 for g in games if g.get("has_community_visible_stats")) or len(games)
+
+
+def _run_build_process(steam_id: str, progress_cb=None, owned: dict | None = None) -> None:
+    n = _games_to_fetch(steam_id, owned)
+    if n is not None and n <= _BIG_BUILD_GAMES:
+        _build_child_retrying(steam_id, progress_cb, owned)
+        return
+    # Big (or unknown) library: one at a time. Heartbeat while queued so the
+    # build lock doesn't expire and the UI shows we're alive.
+    while not _BIG_BUILD_SLOT.acquire(timeout=5):
+        if progress_cb:
+            progress_cb(0, 0)
+    try:
+        _build_child_retrying(steam_id, progress_cb, owned)
+    finally:
+        _BIG_BUILD_SLOT.release()
 
 
 def _build_with_lock(steam_id: str, progress_cb=None, owned: dict | None = None) -> None:
@@ -342,7 +725,7 @@ def _build_with_lock(steam_id: str, progress_cb=None, owned: dict | None = None)
             if progress_cb:
                 progress_cb(done, total)
         try:
-            build_snapshot(steam_id, progress_cb=hb, owned=owned)
+            _run_build_process(steam_id, progress_cb=hb, owned=owned)
         finally:
             cache.release_lock(lock_key, token)   # only if we still own it
 
@@ -432,4 +815,7 @@ def load_frames(steam_id: str = STEAM_ID) -> dict[str, pd.DataFrame]:
 
 
 if __name__ == "__main__":
-    build_snapshot()
+    if sys.argv[1:2] == ["--child"]:
+        _child_main(sys.argv[2])
+    else:
+        build_snapshot()

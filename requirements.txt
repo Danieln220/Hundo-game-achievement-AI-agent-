@@ -7,6 +7,7 @@ openai==2.24.0
 
 # Data + charts
 pandas==3.0.2
+pyarrow==25.0.1          # parquet snapshots (24.7a); was only a streamlit transitive dep
 matplotlib==3.10.9
 numpy==1.26.4
 
