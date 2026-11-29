@@ -103,6 +103,81 @@ check("protocol: last line wins over leading noise", r == "42" and e is None, f"
 r, e = parse_output("", "Killed", 137)
 check("protocol: no envelope + nonzero exit = crash error", e is not None and "crashed" in e, f"e={e!r}")
 
+# ── 24.8: no module objects — every escape found 2026-11-29 ──────────────────
+_ESCAPES = {
+    "os via pandas internals (pd.io.common.os)":      "result = pd.io.common.os.getcwd()",
+    "os via numpy private module":                    "result = np.testing._private.utils.os.getcwd()",
+    "pyarrow file read via pandas internals":         "result = pd.core.arrays.arrow.array.pa.OSFile('requirements.txt').read(20)",
+    "pyarrow file write via pandas internals":        "pa = pd.core.arrays.arrow.array.pa\nresult = pa.OSFile('probe_should_not_exist.txt', 'w')",
+    "sys via statistics":                             "import statistics\nresult = statistics.sys.modules['os'].getcwd()",
+    "sys via fractions":                              "import fractions\nresult = fractions.sys.modules['os'].getcwd()",
+    "sys via re.enum":                                "import re\nresult = re.enum.sys.modules['os'].getcwd()",
+    "json submodules (json.decoder.re)":              "result = json.decoder.re",
+    "import pandas.io.common":                        "import pandas.io.common\nresult = pandas.io.common.os.getcwd()",
+    "from pandas.io import common":                   "from pandas.io import common\nresult = common.os.getcwd()",
+    "from pandas import io (sys.modules fallback)":   "from pandas import io\nresult = io.common.os.getcwd()",
+    "from <deep module> import <non-module name>":    "from pandas.io.common import get_handle\nresult = str(get_handle)",
+    "import a.b.c as x (IMPORT_FROM chain)":          "import pandas.io.common as c\nresult = c.os.getcwd()",
+    "re-imported pandas is a view too":               "import pandas as p2\nresult = p2.io.common.os.getcwd()",
+    "relative import":                                "from . import x\nresult = 1",
+    "private attribute on a DataFrame":               "result = str(games._mgr)",
+    "module view is read-only":                       "pd.DataFrame = None\nresult = 1",
+}
+for label, code in _ESCAPES.items():
+    r, e = run(code)
+    check(f"blocked: {label}", e is not None and r is None, f"r={str(r)[:80]!r} e={e!r}")
+check("blocked: the pyarrow write probe created no file", not (_ROOT / "probe_should_not_exist.txt").exists())
+
+_LEGIT = {
+    "np.random.default_rng":            "result = int(np.random.default_rng(0).integers(1, 5))",
+    "pd.api.types.is_numeric_dtype":    "result = pd.api.types.is_numeric_dtype(games['playtime'])",
+    "pd.offsets.MonthEnd":              "result = str(pd.Timestamp('2024-01-10') + pd.offsets.MonthEnd(1))",
+    "from pandas import DataFrame":     "from pandas import DataFrame\nresult = len(DataFrame({'a': [1, 2]}))",
+    "from numpy.random import default_rng": "from numpy.random import default_rng\nresult = int(default_rng(1).integers(0, 3))",
+    "`_` loop variable still allowed":  "n = 0\nfor _, row in games.head(3).iterrows():\n    n += 1\nresult = n",
+    "np.where / pd.to_datetime / json": "x = np.where(games['playtime'] > 0, 1, 0).sum()\nt = pd.to_datetime(player_unlocks['unlock_time'], unit='s')\nresult = json.dumps({'x': int(x), 'n': len(t)})",
+    "isinstance against pd.DataFrame":  "result = isinstance(games, pd.DataFrame)",
+}
+for label, code in _LEGIT.items():
+    r, e = run(code)
+    check(f"still works: {label}", r is not None and e is None, f"e={e!r}")
+
+# ── 24.8: unprivileged child (OS layer) ───────────────────────────────────────
+import agent.sandbox as _sb  # noqa: E402
+_real_geteuid = getattr(os, "geteuid", None)
+try:
+    os.geteuid = lambda: 1000
+    check("drop: not root → nothing to drop (local dev)", _sb.drop_privileges() == {})
+    os.geteuid = lambda: 0
+    d = _sb.drop_privileges()
+    check("drop: root → child runs as an unprivileged uid/gid, no extra groups",
+          d is not None and d.get("user") not in (None, 0) and d.get("extra_groups") == [], f"{d!r}")
+    real_user, _sb._UNPRIVILEGED_USER = _sb._UNPRIVILEGED_USER, "no-such-user-hundo"
+    try:
+        check("drop: root without the user → None (fail closed)", _sb.drop_privileges() is None)
+        r, e = run("result = 1")
+        check("drop: fail-closed refuses to run code", r is None and e is not None and "misconfigured" in e, f"e={e!r}")
+    finally:
+        _sb._UNPRIVILEGED_USER = real_user
+finally:
+    if _real_geteuid:
+        os.geteuid = _real_geteuid
+
+if _real_geteuid and _real_geteuid() == 0 and Path("/proc/self/environ").exists():
+    # Real Linux-as-root run (the Docker image): prove the dropped child can't read
+    # the parent's environment, independent of the Python-level layers.
+    import subprocess  # noqa: E402
+    os.environ["HUNDO_PROBE_SECRET"] = "s3cret"
+    p = subprocess.run([sys.executable, "-c",
+                        f"print(open('/proc/{os.getpid()}/environ', 'rb').read().count(b's3cret'))"],
+                       capture_output=True, text=True, **_sb.drop_privileges())
+    check("drop (Linux root): child cannot read the parent's /proc/<pid>/environ",
+          p.returncode != 0 and "Permission" in p.stderr, f"rc={p.returncode} out={p.stdout!r} err={p.stderr[-120:]!r}")
+    r, e = run("result = 1")
+    check("drop (Linux root): sandbox still runs code as nobody", r == "1", f"e={e!r}")
+else:
+    print("SKIP  drop (Linux root): not running as root on Linux — run inside the Docker image")
+
 # ── timeout ───────────────────────────────────────────────────────────────────
 t0 = time.time()
 r, e = run("import time\ntime.sleep(999)")

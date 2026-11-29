@@ -9,10 +9,18 @@ Lockdown layers (in addition to the subprocess, timeout and env scrub in sandbox
   1. Memory cap          — RLIMIT_AS on POSIX (the deploy target); no-op on Windows
   2. No secrets, no I/O deps — imports ONLY pandas/numpy/json + data_layer.frames
                             (dependency-free); never config, dotenv or storage
-  3. AST gate            — any name/attribute starting with '__' is rejected before
-                            exec (blocks the ().__class__.__base__.__subclasses__()
-                            family); 'tofile'/'fromfile' rejected (C-level file I/O)
+  3. AST gate            — any name starting with '__' and any ATTRIBUTE starting
+                            with '_' is rejected before exec (blocks the
+                            ().__class__.__base__.__subclasses__() family and private
+                            internals like np.testing._private); 'tofile'/'fromfile'
+                            rejected (C-level file I/O)
   4. Restricted importer — only data-analysis libs; os/subprocess/socket/... denied
+  4b. No module objects  — user code only ever gets _Lib VIEWS of modules (pd, np,
+                            json and every allowed import): attributes work, except
+                            ones that are themselves modules (24.8). Before this,
+                            pd.io.common.os / statistics.sys / re.enum.sys handed out
+                            os and sys, and pd.core.arrays.arrow.array.pa handed out
+                            pyarrow — raw file I/O around every chokepoint below.
   5. Curated builtins    — open/eval/exec/compile/__import__/getattr removed
   6. I/O chokepoints     — builtins.open replaced process-wide (every Python-level
                             open() in pandas/numpy internals fails); pandas
@@ -29,6 +37,7 @@ import io
 import json
 import os
 import sys
+import types
 from pathlib import Path
 
 # -I keeps the script dir off sys.path; add the project root so the
@@ -90,13 +99,16 @@ def _gate(src: str) -> ast.AST:
     for node in ast.walk(tree):
         name = None
         if isinstance(node, ast.Attribute):
-            name = node.attr
+            # Private attributes too (24.8): np.testing._private.utils.os etc. Plain
+            # NAMES keep single underscores — `for _, row in df.iterrows()` is common.
+            if node.attr.startswith("_") or node.attr in _BLOCKED_ATTRS:
+                raise PermissionError(
+                    f"'{node.attr}' is not allowed in the sandbox (private / file access)."
+                )
         elif isinstance(node, ast.Name):
             name = node.id
-        if name and (name.startswith("__") or name in _BLOCKED_ATTRS):
-            raise PermissionError(
-                f"'{name}' is not allowed in the sandbox (dunder / file access)."
-            )
+        if name and name.startswith("__"):
+            raise PermissionError(f"'{name}' is not allowed in the sandbox (dunder).")
     return tree
 
 
@@ -121,12 +133,57 @@ _ALLOWED_ROOTS = {
 }
 _real_import = _builtins.__import__
 
+# Submodules analysis code legitimately reaches (np.random.default_rng,
+# pd.api.types.is_numeric_dtype, pd.offsets.MonthEnd). Every other module
+# attribute — os, sys, pyarrow, pandas.io, numpy.testing, json.decoder — is refused.
+_SAFE_SUBMODULES = {"numpy.random", "numpy.linalg", "pandas.api", "pandas.api.types",
+                    "pandas.tseries.offsets"}
+
+
+class _Lib:
+    """Read-only view of a module for user code (24.8). Attribute reads pass
+    through, except attributes that are MODULES (wrapped again if allowlisted,
+    refused otherwise) and dunders (refusing __name__ also stops the
+    `from pkg import submodule` fallback that looks up sys.modules by name).
+    The user can't reach the wrapped module: the AST gate rejects `_m` and dunders,
+    and getattr/vars/dir are not in the sandbox builtins."""
+    __slots__ = ("_m",)
+
+    def __init__(self, mod):
+        object.__setattr__(self, "_m", mod)
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        value = getattr(object.__getattribute__(self, "_m"), name)
+        if isinstance(value, types.ModuleType):
+            if value.__name__ in _SAFE_SUBMODULES:
+                return _Lib(value)
+            raise AttributeError(f"'{name}' (a module) is not available in the sandbox.")
+        return value
+
+    def __setattr__(self, name, value):
+        raise AttributeError("Modules are read-only in the sandbox.")
+
+    def __delattr__(self, name):
+        raise AttributeError("Modules are read-only in the sandbox.")
+
+    def __repr__(self):
+        return f"<module {object.__getattribute__(self, '_m').__name__!r} (sandbox view)>"
+
 
 def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+    """Always returns a _Lib view. `import a.b.c` (fromlist None) returns the TOP
+    package, so `a.b` is then refused by the view. `from a.b.c import x` would hand
+    out a.b.c's names directly (e.g. functions bound from os/tarfile), so dotted
+    names WITH a fromlist are refused unless allowlisted. numpy's C-level lazy
+    imports (fromlist == [], return value ignored — they read sys.modules) also
+    arrive here when called from user code, so an empty fromlist must pass."""
     root = name.split(".")[0]
-    if root in _ALLOWED_ROOTS:
-        return _real_import(name, globals, locals, fromlist, level)
-    raise ImportError(f"Import of '{name}' is not allowed in the sandbox.")
+    if (level != 0 or root not in _ALLOWED_ROOTS
+            or ("." in name and fromlist and name not in _SAFE_SUBMODULES)):
+        raise ImportError(f"Import of '{name}' is not allowed in the sandbox.")
+    return _Lib(_real_import(name, globals, locals, fromlist, level))
 
 
 # ── Layer 5: curated builtins ─────────────────────────────────────────────────
@@ -216,9 +273,9 @@ for _mod in (np, getattr(np, "lib", None), getattr(getattr(np, "lib", None), "np
 _ns = {
     "__builtins__": _safe_builtins,
     "__name__": "__sandbox__",
-    "pd": pd,
-    "np": np,
-    "json": json,
+    "pd": _Lib(pd),
+    "np": _Lib(np),
+    "json": _Lib(json),
     "games":          frames["games"],
     "achievements":   frames["achievements"],
     "player_unlocks": frames["player_unlocks"],

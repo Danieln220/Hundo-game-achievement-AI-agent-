@@ -12,10 +12,17 @@ This runs LLM-generated code. Isolation layers (Steps 3, 9.5, 23.1):
      file/URL chokepoints (builtins.open + pandas io.common), RLIMIT_AS on POSIX
   7. Output protocol: the LAST stdout line is the JSON envelope; print() inside
      the sandbox is captured, so it can no longer corrupt the result
+  8. Unprivileged child (24.8) — when the API runs as root (the Docker image has
+     no USER), the child runs as `nobody`: it can't read the parent's
+     /proc/<pid>/environ (every secret), can't write app or snapshot files, and
+     can't signal the API. Fails CLOSED: root with no `nobody` → no execution.
+     Skipped when the API isn't root (local dev), where there is nothing to drop.
 
-Honest limit: this is Python-level containment, not an OS sandbox. After 23.1
-the child holds nothing worth stealing and its CPU/memory are bounded; true
-isolation (container per exec, or the DuckDB engine) remains a later step.
+Honest limit: layers 3–6 are Python-level containment, and 24.8 showed how
+they leak (pd.io.common.os, statistics.sys, pyarrow via pandas internals —
+closed in the runner). Layer 8 is the OS-level backstop for whatever the next
+leak is. True isolation (container per exec, or the DuckDB engine) remains a
+later step.
 """
 from __future__ import annotations
 
@@ -51,6 +58,23 @@ def child_env() -> dict[str, str]:
         "HUNDO_MAX_OUTPUT_CHARS": str(EXEC_MAX_OUTPUT_CHARS),
     })
     return env
+
+
+_UNPRIVILEGED_USER = "nobody"
+
+
+def drop_privileges() -> Optional[dict]:
+    """subprocess.run kwargs that run the child as `nobody` when we are root, {}
+    when we aren't (local dev — nothing to drop), or None when we ARE root but
+    can't find the user (the caller must then refuse to run code: fail closed)."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return {}
+    try:
+        import pwd
+        pw = pwd.getpwnam(_UNPRIVILEGED_USER)
+    except (ImportError, KeyError):
+        return None
+    return {"user": pw.pw_uid, "group": pw.pw_gid, "extra_groups": []}
 
 
 def parse_output(stdout: str, stderr: str, returncode: Optional[int]) -> tuple[Optional[str], Optional[str]]:
@@ -98,6 +122,11 @@ def run_user_code(
     sid = str(steam_id or STEAM_ID)
     snap_dir = local_snapshot_dir(sid).resolve()
 
+    drop = drop_privileges()
+    if drop is None:
+        return None, (f"Sandbox misconfigured: running as root but user "
+                      f"'{_UNPRIVILEGED_USER}' does not exist, so code is not run.")
+
     cmd = [sys.executable, "-I", "-B", "-X", "utf8", str(_RUNNER), str(snap_dir)]
     try:
         proc = subprocess.run(
@@ -110,6 +139,7 @@ def run_user_code(
             timeout=EXEC_TIMEOUT_SECONDS,
             cwd=str(_PROJECT_ROOT),
             env=child_env(),
+            **drop,
         )
     except subprocess.TimeoutExpired:
         return None, f"Execution timed out after {EXEC_TIMEOUT_SECONDS}s."
