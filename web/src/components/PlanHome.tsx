@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import type { Card, LibGame, LibraryData } from "../types";
 import { C, tierOf, tierColor, pctLabel, HOLO, onImgError } from "../tcTheme";
 
-// "Next up" — the app's front door. Everything here is computed from the
-// /library payload the shell already loaded (curator + games); no agent call,
-// no new endpoint. The agent is one click away on every row.
+// "Next up" — the app's front door. Everything here comes from the /library
+// summary the shell already loaded (next-up game, curator, games); no agent
+// call, no new endpoint. The agent is one click away on every row.
 
 const FONT_MONO = "'JetBrains Mono',monospace";
 const FONT_HEAD = "'Chakra Petch',sans-serif";
@@ -31,17 +31,6 @@ function saveChecked(steamId: string, game: string, names: string[]) {
   try { localStorage.setItem(lsKey(steamId, game), JSON.stringify(names)); } catch { /* ignore */ }
 }
 
-// The game the plan is for: the curator's "closest to 100%", falling back to
-// the most-complete unfinished game if the curator has nothing.
-function pickNextGame(lib: LibraryData): LibGame | null {
-  const c = lib.curator.closest;
-  const byName = c ? lib.games.find((g) => g.game === c.game) : undefined;
-  if (byName && byName.unlocked < byName.total) return byName;
-  const open = lib.games.filter((g) => g.total > 0 && g.unlocked < g.total);
-  if (!open.length) return null;
-  return open.slice().sort((a, b) => b.pct - a.pct)[0];
-}
-
 const isMeta = (a: Card) => /\ball (the )?(achievements|trophies)\b/i.test(a.desc || "") || /\b(master|platinum)\b/i.test(a.name) && !a.desc;
 
 export default function PlanHome({ lib, steamId, onRoadmap, onAsk, onCard, onGame, onOpenCase }: {
@@ -50,7 +39,9 @@ export default function PlanHome({ lib, steamId, onRoadmap, onAsk, onCard, onGam
   onCard: (c: Card) => void; onGame: (g: LibGame) => void; onOpenCase: () => void;
 }) {
   const p = lib.profile;
-  const next = useMemo(() => pickNextGame(lib), [lib]);
+  // The game the plan is for: the curator's "closest to 100%", else the most
+  // complete unfinished game — picked server-side (library._summary).
+  const next = lib.next;
 
   // Locked achievements, easiest first (highest global unlock rate). The
   // meta-achievement ("obtain all …") goes last and isn't checkable — it
@@ -79,10 +70,7 @@ export default function PlanHome({ lib, steamId, onRoadmap, onAsk, onCard, onGam
     const g = lib.games.find((x) => x.game === s.game);
     return g ? [{ ...s, g }] : [];
   });
-  const quickAnywhere = lib.curator.quick.flatMap((q) => {
-    const c = lib.cards.find((x) => x.name === q.name && x.game === q.game);
-    return c ? [c] : [];
-  }).slice(0, 4);
+  const quickAnywhere = lib.curator.quickCards.slice(0, 4);
   const rarest = lib.curator.rarest[0];
   const circ = 2 * Math.PI * 32;
   const circSmall = 2 * Math.PI * 26;

@@ -2,6 +2,8 @@ import type {
   AskResult,
   ChartSpec,
   LibraryData,
+  LibGameFull,
+  CardPage,
   SessionResponse,
   SessionStatus,
   Turn,
@@ -166,6 +168,21 @@ export const steamLoginUrl = () => `${BASE}/auth/steam/login`;
 // Full trophy-case dataset for a built profile (Step 17).
 export const getLibrary = (steamId: string) =>
   get<LibraryData>(`/library?steam_id=${encodeURIComponent(steamId)}`);
+
+// One page of trophy-case cards, filtered + sorted server-side (24.7b).
+export interface CardQuery {
+  tier: string; show: string; sort: string; q: string; appid: number | null; offset: number; limit: number;
+}
+export const getLibraryCards = (steamId: string, cq: CardQuery) => {
+  const p = new URLSearchParams({ steam_id: steamId, tier: cq.tier, show: cq.show, sort: cq.sort,
+    q: cq.q, offset: String(cq.offset), limit: String(cq.limit) });
+  if (cq.appid != null) p.set("appid", String(cq.appid));
+  return get<CardPage>(`/library/cards?${p}`);
+};
+
+// One game's totals + all its achievements (the game drill-down).
+export const getLibraryGame = (steamId: string, appid: number) =>
+  get<LibGameFull>(`/library/game?steam_id=${encodeURIComponent(steamId)}&appid=${appid}`);
 
 // Currently most-played Steam games the user does NOT own (discovery).
 // The landing page's hero plan, computed from the demo library (17.12).

@@ -178,6 +178,68 @@ if _real_geteuid and _real_geteuid() == 0 and Path("/proc/self/environ").exists(
 else:
     print("SKIP  drop (Linux root): not running as root on Linux — run inside the Docker image")
 
+# ── 24.7b: one heavy child at a time ─────────────────────────────────────────
+import threading  # noqa: E402
+from data_layer.snapshot import HEAVY_CHILD_SLOT  # noqa: E402
+spans = []
+def timed():
+    t0 = time.time(); r, e = run("import time\ntime.sleep(1)\nresult = 1"); spans.append((t0, time.time(), r, e))
+ts = [threading.Thread(target=timed) for _ in range(2)]
+[t.start() for t in ts]; [t.join() for t in ts]
+(a0, a1, ra, ea), (b0, b1, rb, eb) = sorted(spans, key=lambda x: x[1])
+check("slot: two concurrent runs both succeed, one after the other",
+      ra == "1" and rb == "1" and b1 - min(a0, b0) >= 2.0, f"{spans}")
+HEAVY_CHILD_SLOT.acquire()
+real_timeout = _sb.EXEC_TIMEOUT_SECONDS
+_sb.EXEC_TIMEOUT_SECONDS = 0.2        # wait 0.4 s for the slot, then give up
+try:
+    r, e = run("result = 1")
+finally:
+    _sb.EXEC_TIMEOUT_SECONDS = real_timeout
+    HEAVY_CHILD_SLOT.release()
+check("slot: a run that can't get the slot reports 'busy' (no crash, no extra child)",
+      r is None and e is not None and "busy" in e, f"e={e!r}")
+r, e = run("result = 2")
+check("slot: released after a busy refusal and after timeouts — next run works", r == "2", f"e={e!r}")
+
+# ── 24.7b-2: the child reads the MEMORY-MAPPED frames ────────────────────────
+# A snapshot dir holding ONLY the mapped files (no parquet, no JSON): if the child
+# couldn't open them (e.g. as `nobody`) it would silently see an empty library.
+import json, shutil, tempfile  # noqa: E402
+from data_layer.frames import write_mapped, version_of  # noqa: E402
+_mdir = Path(tempfile.mkdtemp(prefix="hundo_mapped_"))
+try:
+    (_mdir / "owned_games.json").write_text(json.dumps({"response": {"games": [
+        {"appid": 7, "name": "G", "playtime_forever": 60}]}}))
+    (_mdir / "schemas.json").write_text(json.dumps({"7": {"game": {"availableGameStats": {"achievements": [
+        {"name": "A1", "displayName": "First", "description": "defeat the boss", "hidden": 0},
+        {"name": "A2", "displayName": "Second", "description": "collect all", "hidden": 1}]}}}}))
+    (_mdir / "achievements.json").write_text(json.dumps({"7": {"playerstats": {"achievements": [
+        {"apiname": "A1", "achieved": 1, "unlocktime": 1700000000}, {"apiname": "A2", "achieved": 0}]}}}))
+    (_mdir / "global_pct.json").write_text("{}")
+    write_mapped(_mdir, version_of(_mdir))
+    for f in ("schemas.json", "achievements.json", "global_pct.json"):
+        (_mdir / f).unlink()
+    os.chmod(_mdir, 0o755)                       # like a real snapshot dir (mkdir + umask 022)
+    for f in _mdir.iterdir():
+        os.chmod(f, 0o644)
+    real_lsd = _sb.local_snapshot_dir
+    _sb.local_snapshot_dir = lambda sid: _mdir
+    try:
+        r, e = run("result = (len(achievements), int(achievements['description'].str.contains('boss').sum()), "
+                   "int(player_unlocks['achieved'].sum()))")
+        check("mapped frames: the child reads them (also as nobody in the image)", r == "(2, 1, 1)", f"r={r!r} e={e!r}")
+        r, e = run("achievements.loc[0, 'display_name'] = 'x'\nachievements['rarity_pct'] = 1.0\n"
+                   "player_unlocks.loc[player_unlocks['achieved'], 'unlock_time'] = 0\n"
+                   "result = achievements.loc[0, 'display_name'] + str(int(player_unlocks['unlock_time'].sum()))")
+        check("mapped frames: user code can still modify them (copy-on-write, never the file)", r == "x0", f"r={r!r} e={e!r}")
+        r, e = run("result = open('" + str(_mdir / "achievements.arrow") + "', 'rb').read(4)")
+        check("mapped frames: the file itself stays behind the open() chokepoint", r is None and e is not None, f"r={r!r}")
+    finally:
+        _sb.local_snapshot_dir = real_lsd
+finally:
+    shutil.rmtree(_mdir, ignore_errors=True)
+
 # ── timeout ───────────────────────────────────────────────────────────────────
 t0 = time.time()
 r, e = run("import time\ntime.sleep(999)")

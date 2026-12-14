@@ -13,11 +13,12 @@ import json
 import re
 import urllib.parse
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 import requests
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import StreamingResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, field_validator
@@ -37,7 +38,8 @@ from data_layer import steam_client
 from data_layer import storage
 from data_layer import cache
 from data_layer import db
-from data_layer.library import build_library, header_stats, next_plan
+from data_layer.library import (header_stats, next_plan, ensure_library, read_summary,
+                                query_cards, game_detail, LibraryBusy)
 
 import time
 from data_layer.resolver import resolve_steam_id, SteamResolveError
@@ -165,6 +167,9 @@ _RATE_RULES = {
     "/chart": ("chart", [("min", 60, RATE_LIMIT_CHART_PER_MIN),
                          ("day", 86400, RATE_LIMIT_CHART_PER_DAY)]),
     "/library": ("library", [("min", 60, RATE_LIMIT_READ_PER_MIN)]),
+    # Paging, filter chips and (debounced) search each fetch a page — more per minute.
+    "/library/cards": ("library_page", [("min", 60, 4 * RATE_LIMIT_READ_PER_MIN)]),
+    "/library/game": ("library_page", [("min", 60, 4 * RATE_LIMIT_READ_PER_MIN)]),
     "/popular": ("popular", [("min", 60, RATE_LIMIT_READ_PER_MIN)]),
     "/memory": ("memory", [("min", 60, RATE_LIMIT_READ_PER_MIN)]),
     "/demo/plan": ("demo_plan", [("min", 60, RATE_LIMIT_READ_PER_MIN)]),
@@ -189,6 +194,9 @@ async def rate_limit(request: Request, call_next):
     return await call_next(request)
 
 
+# Library pages are repetitive JSON (~5-10x smaller gzipped). Starlette skips
+# text/event-stream, so /ask/stream still flushes token by token.
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
@@ -568,7 +576,12 @@ def _in_flight(status: Optional[str]) -> bool:
 
 def _session_summary(steam_id: str) -> dict:
     """Headline profile stats for the UI header (assumes the snapshot is ready)."""
-    stats = header_stats(load_frames(steam_id))
+    try:
+        stats = header_stats(load_frames(steam_id))
+    except Exception as exc:   # a big profile whose mapped data can't be prepared right now
+        print(f"[session] frames unavailable for {steam_id}: {exc}")
+        raise HTTPException(status_code=503, headers={"Retry-After": "30"},
+                            detail="Your library is still being prepared — please try again in a minute.")
     summary = {}
     try:
         summary = steam_client.get_player_summary(steam_id)
@@ -619,6 +632,10 @@ def _run_build(steam_id: str, owned: Optional[dict] = None, force: bool = False)
         # DEFAULT_MAX_AGE_DAYS is now rebuilt instead of being cached forever.
         ensure_snapshot(steam_id, max_age_days=DEFAULT_MAX_AGE_DAYS,
                         progress_cb=cb, owned=owned, force=force)
+        try:
+            ensure_library(steam_id)       # precompute so the first /library is instant
+        except Exception as e:             # /library retries on demand; never fail the build
+            print(f"library precompute failed: {e}")
         cache.set(_status_key(steam_id), "ready", _STATUS_TTL)
         _record_snapshot_meta(steam_id)
     except PrivateProfileError as e:
@@ -730,14 +747,23 @@ def session_refresh(req: "RefreshReq"):
     return {"status": "refreshing" if started else "already_building", "steam_id": steam_id}
 
 
-@app.get("/library")
-def library(steam_id: str):
-    """The full trophy-case dataset (profile, cards, games, curator highlights) for
-    a built profile. Read-only transform over the snapshot — see data_layer/library."""
-    alias, steam_id = steam_id, _sid(steam_id)
+def _library_snap(steam_id: str) -> Path:
+    """The snapshot dir with fresh library files (24.7b), or the HTTP error to show."""
     if not has_snapshot(steam_id):
         raise HTTPException(status_code=404, detail="No snapshot yet — load the profile first.")
-    lib = build_library(steam_id)
+    try:
+        return ensure_library(steam_id)
+    except LibraryBusy as e:
+        raise HTTPException(status_code=503, detail=str(e), headers={"Retry-After": "10"})
+
+
+@app.get("/library")
+def library(steam_id: str):
+    """The trophy-case SUMMARY (profile, per-game totals, curator, mix, flex, tier
+    counts, the next-up game with its achievements). Cards come a page at a time
+    from /library/cards and /library/game — see data_layer/library (24.7b)."""
+    alias, steam_id = steam_id, _sid(steam_id)
+    lib = read_summary(_library_snap(steam_id))
     if is_demo(alias):
         # Demo: keep the real library (that's the point) but not the identity.
         lib["profile"]["name"] = DEMO_DISPLAY_NAME
@@ -750,6 +776,30 @@ def library(steam_id: str):
     except Exception:
         lib["profile"]["name"] = lib["profile"]["name"] or steam_id
     return lib
+
+
+@app.get("/library/cards")
+def library_cards(steam_id: str,
+                  tier: Literal["all", "ultra", "rare", "uncommon", "common"] = "all",
+                  show: Literal["all", "unlocked", "locked"] = "all",
+                  sort: Literal["rare", "common", "recent"] = "rare",
+                  q: str = Query("", max_length=100),
+                  appid: Optional[int] = None,
+                  offset: int = Query(0, ge=0),
+                  limit: int = Query(30, ge=1, le=120)):
+    """One page of achievement cards, filtered + sorted like the old client-side
+    trophy case. {cards, total}."""
+    return query_cards(_library_snap(_sid(steam_id)), tier=tier, show=show, q=q,
+                       app=appid, sort=sort, offset=offset, limit=limit)
+
+
+@app.get("/library/game")
+def library_game(steam_id: str, appid: int):
+    """One game's totals + all its achievements (the game view)."""
+    g = game_detail(_library_snap(_sid(steam_id)), appid)
+    if g is None:
+        raise HTTPException(status_code=404, detail="That game isn't in this library.")
+    return g
 
 
 DEMO_PLAN_TTL = 6 * 3600  # the demo snapshot only changes on its weekly rebuild
@@ -770,7 +820,8 @@ def demo_plan():
             return json.loads(cached)
         except Exception:
             pass
-    plan = next_plan(build_library(DEMO_STEAM_ID))
+    s = read_summary(_library_snap(DEMO_STEAM_ID))
+    plan = next_plan({"games": [s["next"]] if s["next"] else [], "curator": s["curator"]})
     if plan is None:
         raise HTTPException(status_code=404, detail="Nothing left to plan in the demo library.")
     plan["built_at"] = snapshot_meta(DEMO_STEAM_ID).get("built_at")
@@ -1055,6 +1106,24 @@ print(f"[startup] storage={'supabase' if storage.using_supabase() else 'local'} 
       f"| db={'on' if db.using_db() else 'off'}")
 
 threading.Thread(target=_warmup, daemon=True).start()
+
+
+def _trim_loop():
+    """glibc keeps memory a request freed (pandas/pyarrow temporaries, fragmented
+    across threads): in the 512 MB gate the API crept from 175 to 360 MB over a
+    hunter's requests and the next library child no longer fit. malloc_trim hands
+    the free pages back (~40 MB per round, measured). Linux only; no-op elsewhere."""
+    try:
+        import ctypes
+        trim = ctypes.CDLL("libc.so.6").malloc_trim
+    except (OSError, AttributeError):
+        return
+    while True:
+        time.sleep(2)
+        trim(0)
+
+
+threading.Thread(target=_trim_loop, daemon=True).start()
 
 # Clear any charts left over from a previous run on boot.
 _sweep_charts()

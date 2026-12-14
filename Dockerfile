@@ -22,6 +22,10 @@ RUN chmod -R a+rX,go-w /app
 # fragments RSS. With 2 arenas a 426k-achievement build's fetch phase peaks at
 # ~295 MB INCLUDING the 160 MB API process (24.7a, measured in this image).
 ENV MALLOC_ARENA_MAX=2
+# A FIXED mmap threshold: arrays over 128 KB are mmapped and go back to the OS
+# when freed (glibc otherwise raises the threshold and keeps them in the heap).
+# 8 concurrent /library/cards: 207 → 87 MB (24.7b-2, measured in this image).
+ENV MALLOC_MMAP_THRESHOLD_=131072
 
 # Render injects $PORT; default to 8000 for local `docker run`.
 ENV PORT=8000

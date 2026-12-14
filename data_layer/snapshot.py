@@ -32,7 +32,7 @@ from config import SNAPSHOT_DIR, STEAM_ID, SNAPSHOT_LOCK_TTL, SNAPSHOT_WAIT_MAX
 from . import steam_client
 from . import storage
 from . import cache
-from .frames import (frames_from_dir, ACHIEVEMENTS_PARQUET, UNLOCKS_PARQUET,
+from .frames import (frames_from_dir, version_of, ACHIEVEMENTS_PARQUET, UNLOCKS_PARQUET,
                      ACHIEVEMENTS_DTYPES, PLAYER_UNLOCKS_DTYPES)
 
 # Bounded so we fetch fast without tripping Steam's rate limits. Each game needs
@@ -214,11 +214,7 @@ def snapshot_version(steam_id: str = STEAM_ID) -> str | None:
     on purpose: no network on the /ask hot path. Before the local cache is
     hydrated (first request on a fresh instance) it returns None → caller just
     skips caching for that one request."""
-    marker = _resolve_snapshot_dir(steam_id) / "owned_games.json"
-    try:
-        return str(int(marker.stat().st_mtime))
-    except OSError:
-        return None
+    return version_of(_resolve_snapshot_dir(steam_id))
 
 
 def snapshot_meta(steam_id: str = STEAM_ID) -> dict:
@@ -350,14 +346,14 @@ class _Sink:
             self.writer = pq.ParquetWriter(self.tmp, self.schema)
         self.writer.write_table(table)
 
-    def finish(self) -> None:
+    def finish(self, drop: list[int] | None = None) -> None:
         self._flush()
         if self.writer is None:                 # no rows at all: an empty, typed file
             self.writer = pq.ParquetWriter(self.tmp, self.schema)
         self.writer.close()
-        self._sort_into_place()
+        self._sort_into_place(drop or [])
 
-    def _sort_into_place(self) -> None:
+    def _sort_into_place(self, drop: list[int]) -> None:
         """Rows landed in ARRIVAL order; publish them in library order, ONCE, so
         readers (every sandbox spawn) just read (sorting on read: +75 MB per load).
         Never loads the whole table — that alone was +150–200 MB, the build's peak.
@@ -367,6 +363,9 @@ class _Sink:
         Memory: one slice + one chunk, whatever the library size."""
         f = pq.ParquetFile(self.tmp)
         g = f.read(columns=["_g"]).column(0).to_numpy()
+        dropped = pa.array(drop, type=pa.int64())
+        if drop:                                 # games cut by the achievement ceiling
+            g = g[~np.isin(g, drop)]
         stats = [f.metadata.row_group(i).column(0).statistics for i in range(f.num_row_groups)]
         out_schema = pa.schema([fld for fld in self.schema if fld.name not in ("_g", "_i")])
         keys = [("_g", "ascending"), ("_i", "ascending")]
@@ -380,8 +379,10 @@ class _Sink:
                     for i, st in enumerate(stats):
                         if st.min < hi and st.max >= lo:
                             rg = f.read_row_group(i)
-                            parts.append(rg.filter(pc.and_(pc.greater_equal(rg["_g"], lo),
-                                                           pc.less(rg["_g"], hi))))
+                            keep = pc.and_(pc.greater_equal(rg["_g"], lo), pc.less(rg["_g"], hi))
+                            if drop:
+                                keep = pc.and_(keep, pc.invert(pc.is_in(rg["_g"], value_set=dropped)))
+                            parts.append(rg.filter(keep))
                     piece = pa.concat_tables(parts)
                     w.write_table(piece.take(pc.sort_indices(piece, sort_keys=keys))
                                   .drop_columns(["_g", "_i"]))
@@ -396,13 +397,25 @@ class _Sink:
         self.sorted.unlink(missing_ok=True)
 
 
+# Most achievements one snapshot keeps (24.7b), filled with the MOST-PLAYED games
+# first. Since 24.7b-2 the API and the sandbox read MEMORY-MAPPED frames (text stays
+# page cache), so this is no longer what bounds a question. Prod image at 512 MB,
+# realistic text, worst moment = sandbox + fast-path + audit + 8 card queries at
+# once, or two hunters' sandboxes at once: 426k (biggest real hunter) → 417–440 MB
+# anon, 500k → 439 MB, no OOM kills. 450k keeps ~70 MB of headroom for the rest.
+_MAX_ACHIEVEMENTS = 450_000
+
+
 class _Rows:
     """Turns each game's Steam payload into rows the moment it arrives (then the
     payload is dropped). A game's achievement rows need BOTH its schema and its
     global %, so whichever arrives first waits in `pending` until its pair does."""
 
-    def __init__(self, appids: list[int], out: Path):
+    def __init__(self, appids: list[int], out: Path, playtime: dict | None = None):
         self.pos = {a: i for i, a in enumerate(appids)}
+        self.playtime = playtime or {}
+        self.counts: dict[int, int] = {}       # appid → achievement rows (for the ceiling)
+        self.dropped = (0, 0)                  # (games, achievements) cut by the ceiling
         self.ach = _Sink(out / ACHIEVEMENTS_PARQUET, {**ACHIEVEMENTS_DTYPES, "icon": "str"})
         self.unl = _Sink(out / UNLOCKS_PARQUET, PLAYER_UNLOCKS_DTYPES)
         self.pending: dict[int, dict] = {}
@@ -422,6 +435,7 @@ class _Rows:
         pct = {a.get("name"): a.get("percent") for a in
                ((p.get("pct") or {}).get("achievementpercentages") or {}).get("achievements") or []}
         g, c = self.pos[appid], self.ach.cols
+        self.counts[appid] = self.counts.get(appid, 0) + len(achs)
         for i, a in enumerate(achs):
             name = a.get("name", "")
             c["_g"].append(g); c["_i"].append(i); c["appid"].append(appid)
@@ -449,8 +463,25 @@ class _Rows:
         for appid, p in self.pending.items():
             self._achievements(appid, p)
         self.pending = {}
-        self.ach.finish()
-        self.unl.finish()
+        drop = self._over_ceiling()
+        self.ach.finish(drop)
+        self.unl.finish(drop)
+
+    def _over_ceiling(self) -> list[int]:
+        """Library positions of the games cut by _MAX_ACHIEVEMENTS: keep the
+        most-played games until the next one wouldn't fit, drop the rest (both
+        files). A prefix by playtime, so the UI can say "your N most-played"."""
+        total = sum(self.counts.values())
+        if total <= _MAX_ACHIEVEMENTS:
+            return []
+        used, drop = 0, []
+        for a in sorted(self.counts, key=lambda a: (-(self.playtime.get(a) or 0), self.pos[a])):
+            if drop or used + self.counts[a] > _MAX_ACHIEVEMENTS:
+                drop.append(self.pos[a])
+            else:
+                used += self.counts[a]
+        self.dropped = (len(drop), total - used)
+        return drop
 
     def abort(self) -> None:
         self.ach.abort()
@@ -497,7 +528,7 @@ def build_snapshot(steam_id: str = STEAM_ID, progress_cb=None, owned: dict | Non
 
     # Flatten every (game, endpoint) into an independent unit so all calls — not
     # just one per game — share the worker pool. Big libraries finish far sooner.
-    rows = _Rows(appids, out)
+    rows = _Rows(appids, out, playtime={g["appid"]: g.get("playtime_forever") or 0 for g in games})
 
     # Rows stream to <file>.tmp during the fetch; ANY failure (Steam, lost lock,
     # incomplete build) deletes them so a half-written snapshot never lands.
@@ -560,6 +591,7 @@ def build_snapshot(steam_id: str = STEAM_ID, progress_cb=None, owned: dict | Non
             print(f"  {len(failed)} calls still failing — recorded for the next build")
 
         rows.finish()
+        ceiling_games, ceiling_achs = rows.dropped
     except BaseException:
         rows.abort()
         raise
@@ -574,6 +606,8 @@ def build_snapshot(steam_id: str = STEAM_ID, progress_cb=None, owned: dict | Non
         "calls": total,
         "cached": cached_hits,
         "over_cap": over_cap,
+        "ceiling_dropped_games": ceiling_games,          # cut by _MAX_ACHIEVEMENTS
+        "ceiling_dropped_achievements": ceiling_achs,
         "failed": [[k, a] for k, a in failed],
     }, indent=2))
     # owned_games.json is written LAST and is the readiness marker (has_snapshot
@@ -778,13 +812,54 @@ def local_snapshot_dir(steam_id: str = STEAM_ID) -> Path:
     return _resolve_snapshot_dir(str(steam_id))
 
 
-# One parsed copy of each user's frames per process, invalidated by the snapshot's
-# own mtime (23.6d/22.3). The JSON was previously re-parsed on EVERY request (and
-# again inside every sandbox spawn) — pure waste on a 0.1-CPU box. Frames are
-# treated as READ-ONLY by the agent; a rebuild bumps the marker and evicts.
-_FRAMES_CACHE: dict[str, tuple[str, dict]] = {}
+# ONE memory-heavy child at a time (24.7b): a sandbox run and each library child
+# work over a user's full data (library children ~200 MB at 426k even with mapped
+# frames — 24.7b-2). Two at once beside the API overflow Render's 512 MB. A run takes ~0.5 s at 1 CPU; on
+# 0.1 CPU parallel runs only split the CPU anyway, so queueing costs little.
+# ponytail: one global slot — size-aware slots if queueing ever shows in latency.
+HEAVY_CHILD_SLOT = threading.Semaphore(1)
+
+
+# Parsed frames per user, kept in-process (23.6d): even mapped, building the
+# frames is ~0.5 s for a big library on Render's 0.1 CPU. Since 24.7b-2 they're
+# MEMORY-MAPPED (frames.write_mapped, done by the library child after a build):
+# text stays file pages, so an entry's heap is its numeric columns, ~35 B per
+# achievement row (~15 MB for a 426k hunter). Bounded by those ROWS; least-
+# recently-used goes first. Each entry is one user's own data — never served to
+# anyone else. Frames are READ-ONLY by the agent; a rebuild bumps the version.
+_FRAMES_CACHE: dict[str, tuple[str, dict, int]] = {}   # sid → (version, frames, achievement rows)
 _FRAMES_LOCK = threading.Lock()
-_FRAMES_CACHE_MAX = 8      # small — this is a latency cache, not a store
+_FRAMES_BUDGET_ROWS = 1_500_000          # ≈ 50 MB of heap
+_FRAMES_MAX_ENTRIES = 32                 # sanity cap for many tiny / empty profiles
+# Without its mapped files a profile loads fully into the heap (~280 B/row). Only
+# small ones may do that; a bigger one waits for the library child or fails.
+_BIG_FRAMES_ROWS = 50_000
+
+
+def _parquet_rows(snap_dir: Path) -> int:
+    """Achievement rows from the parquet footer (no data read); 0 for legacy JSON."""
+    try:
+        return pq.ParquetFile(snap_dir / ACHIEVEMENTS_PARQUET).metadata.num_rows
+    except Exception:
+        return 0
+
+
+def _evict_for(rows: int, key: str) -> None:
+    """Drop least-recently-used entries (and `key`'s stale one) until `rows` more fit.
+    Caller holds _FRAMES_LOCK."""
+    _FRAMES_CACHE.pop(key, None)
+    while _FRAMES_CACHE and (len(_FRAMES_CACHE) >= _FRAMES_MAX_ENTRIES or
+                             sum(e[2] for e in _FRAMES_CACHE.values()) + rows > _FRAMES_BUDGET_ROWS):
+        _FRAMES_CACHE.pop(next(iter(_FRAMES_CACHE)))
+
+
+def _cached(key: str, version: str):
+    with _FRAMES_LOCK:
+        hit = _FRAMES_CACHE.get(key)
+        if hit and hit[0] == version:
+            _FRAMES_CACHE[key] = _FRAMES_CACHE.pop(key)   # most recently used → end
+            return hit[1]
+    return None
 
 
 def load_frames(steam_id: str = STEAM_ID) -> dict[str, pd.DataFrame]:
@@ -793,24 +868,28 @@ def load_frames(steam_id: str = STEAM_ID) -> dict[str, pd.DataFrame]:
         achievements   -> appid, api_name, display_name, description, rarity_pct, hidden
         player_unlocks -> appid, api_name, achieved, unlock_time
     Returns empty (correctly-typed) frames if no snapshot exists for the user.
-    The JSON→frames transform itself lives in data_layer.frames (dependency-free,
-    shared with the sandbox runner). Parsed frames are cached in-process and
-    invalidated when the snapshot is rebuilt (see snapshot_version)."""
+    Makes sure the memory-mapped files exist first (library.ensure_library — a
+    no-op when fresh); the files→frames transform lives in data_layer.frames
+    (dependency-free, shared with the sandbox runner). Cached — see _FRAMES_CACHE."""
     snap_dir = local_snapshot_dir(steam_id)
     version = snapshot_version(steam_id) or ""
     key = str(steam_id)
+    if version and (hit := _cached(key, version)) is not None:
+        return hit
     if version:
-        with _FRAMES_LOCK:
-            hit = _FRAMES_CACHE.get(key)
-            if hit and hit[0] == version:
-                return hit[1]
-
+        from .library import ensure_library   # library imports this module
+        try:
+            ensure_library(steam_id)
+        except Exception as exc:
+            if _parquet_rows(snap_dir) > _BIG_FRAMES_ROWS:
+                raise                         # too big to load into the heap instead
+            print(f"[frames] mapped files unavailable for {key}, loading directly: {exc}")
     frames = frames_from_dir(snap_dir)
-    if version:
+    rows = len(frames["achievements"])
+    if version and rows <= _FRAMES_BUDGET_ROWS:
         with _FRAMES_LOCK:
-            if len(_FRAMES_CACHE) >= _FRAMES_CACHE_MAX:
-                _FRAMES_CACHE.pop(next(iter(_FRAMES_CACHE)), None)
-            _FRAMES_CACHE[key] = (version, frames)
+            _evict_for(rows, key)
+            _FRAMES_CACHE[key] = (version, frames, rows)
     return frames
 
 

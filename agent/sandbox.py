@@ -17,6 +17,8 @@ This runs LLM-generated code. Isolation layers (Steps 3, 9.5, 23.1):
      /proc/<pid>/environ (every secret), can't write app or snapshot files, and
      can't signal the API. Fails CLOSED: root with no `nobody` → no execution.
      Skipped when the API isn't root (local dev), where there is nothing to drop.
+  9. One run at a time (24.7b) — HEAVY_CHILD_SLOT: each child loads the user's
+     full data; two big ones beside the API overflow 512 MB. Waits, then "busy".
 
 Honest limit: layers 3–6 are Python-level containment, and 24.8 showed how
 they leak (pd.io.common.os, statistics.sys, pyarrow via pandas internals —
@@ -36,7 +38,7 @@ from typing import Optional
 import pandas as pd
 
 from config import EXEC_TIMEOUT_SECONDS, EXEC_MEMORY_MB, EXEC_MAX_OUTPUT_CHARS, STEAM_ID
-from data_layer.snapshot import local_snapshot_dir
+from data_layer.snapshot import local_snapshot_dir, HEAVY_CHILD_SLOT
 
 _RUNNER = Path(__file__).parent / "_sandbox_runner.py"
 _PROJECT_ROOT = Path(__file__).parent.parent
@@ -128,6 +130,8 @@ def run_user_code(
                       f"'{_UNPRIVILEGED_USER}' does not exist, so code is not run.")
 
     cmd = [sys.executable, "-I", "-B", "-X", "utf8", str(_RUNNER), str(snap_dir)]
+    if not HEAVY_CHILD_SLOT.acquire(timeout=2 * EXEC_TIMEOUT_SECONDS):
+        return None, "The analysis engine is busy with other questions — please try again in a moment."
     try:
         proc = subprocess.run(
             cmd,
@@ -143,5 +147,7 @@ def run_user_code(
         )
     except subprocess.TimeoutExpired:
         return None, f"Execution timed out after {EXEC_TIMEOUT_SECONDS}s."
+    finally:
+        HEAVY_CHILD_SLOT.release()
 
     return parse_output(proc.stdout, proc.stderr, proc.returncode)

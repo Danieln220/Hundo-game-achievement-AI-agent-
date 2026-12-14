@@ -74,15 +74,54 @@ check("429 carries CORS + Retry-After", r.status_code == 429 and "retry-after" i
 
 # happy paths still work (valid id; fast-path question → no LLM spend)
 SID = "76561198946196245"
+import shutil, tempfile  # noqa: E402
+from pathlib import Path  # noqa: E402
+from data_layer import snapshot as _S  # noqa: E402
+_src = Path("data/snapshot") / SID
+_real_sd, _tmp_sd = _S.SNAPSHOT_DIR, tempfile.mkdtemp()
+if (_src / "owned_games.json").exists():
+    # A COPY: /library writes library.json + cards.arrow beside the snapshot.
+    shutil.copytree(_src, Path(_tmp_sd) / SID)
+    _S.SNAPSHOT_DIR = _tmp_sd
 if m.has_snapshot(SID):
     r = c.get("/library", params={"steam_id": SID}, headers={"X-Forwarded-For": ip()})
     check("/library valid id → 200", r.status_code == 200, r.status_code)
+    lib = r.json()
+    check("/library is the summary: no cards, games without achievement lists",
+          "cards" not in lib and lib["games"] and "achievements" not in lib["games"][0]
+          and lib["tiers"]["all"] == lib["profile"]["total"], list(lib))
+    r = c.get("/library", params={"steam_id": SID}, headers={"X-Forwarded-For": ip(), "Accept-Encoding": "gzip"})
+    check("/library is gzipped", r.headers.get("content-encoding") == "gzip", r.headers.get("content-encoding"))
+    r = c.get("/library/cards", params={"steam_id": SID, "show": "locked", "sort": "common", "limit": 5},
+              headers={"X-Forwarded-For": ip()})
+    j = r.json()
+    check("/library/cards → one page + total", r.status_code == 200 and len(j["cards"]) == 5
+          and j["total"] > 5 and not any(x["achieved"] for x in j["cards"]), r.status_code)
+    g = lib["games"][0]
+    r = c.get("/library/game", params={"steam_id": SID, "appid": g["app"]}, headers={"X-Forwarded-For": ip()})
+    check("/library/game → that game's achievements", r.status_code == 200
+          and len(r.json()["achievements"]) == g["total"], r.status_code)
+    r = c.get("/library/game", params={"steam_id": SID, "appid": 1}, headers={"X-Forwarded-For": ip()})
+    check("/library/game unknown appid → 404", r.status_code == 404, r.status_code)
+    for bad in [{"tier": "legendary"}, {"sort": "x"}, {"limit": 1000}, {"offset": -1}, {"q": "x" * 101}]:
+        r = c.get("/library/cards", params={"steam_id": SID, **bad}, headers={"X-Forwarded-For": ip()})
+        check(f"/library/cards rejects {list(bad.items())[0][0]}={str(list(bad.values())[0])[:10]!r}",
+              r.status_code == 422, r.status_code)
+    for ep in ["/library/cards", "/library/game"]:
+        r = c.get(ep, params={"steam_id": "../x", "appid": 1}, headers={"X-Forwarded-For": ip()})
+        check(f"{ep} rejects a bad steam_id", r.status_code == 400, r.status_code)
+    page_ip = ip()
+    codes = [c.get("/library/cards", params={"steam_id": "bad"}, headers={"X-Forwarded-For": page_ip}).status_code
+             for _ in range(13)]
+    check("/library/cards limited after 4×read/min (12)", codes[-2] == 400 and codes[-1] == 429, codes)
     r = c.post("/ask", json={"question": "what is my rarest achievement?", "steam_id": SID,
                              "history": h}, headers={"X-Forwarded-For": ip()})
     check("/ask valid (fast-path) → 200 + answer", r.status_code == 200 and r.json().get("answer"),
           (r.status_code, r.json().get("route")))
 else:
     print("SKIP  happy paths (no local snapshot for", SID, ")")
+_S.SNAPSHOT_DIR = _real_sd
+shutil.rmtree(_tmp_sd, ignore_errors=True)
 
 # ── 23.6g: the answer-cache key must survive a cosmetic memory rewrite ───────
 fp = m._memory_fingerprint
@@ -173,7 +212,8 @@ _saved_fns = dict(has_snapshot=m.has_snapshot, ensure_snapshot=m.ensure_snapshot
                   resolve_steam_id=m.resolve_steam_id, is_private=m.is_private_owned_payload,
                   record=m._record_snapshot_meta, sweep_c=m._sweep_charts, sweep_s=m._sweep_snapshots,
                   pool=m._BUILD_POOL, get_snap=m.db.get_snapshot, up_snap=m.db.upsert_snapshot,
-                  up_user=m.db.upsert_user, owned=m.steam_client.get_owned_games)
+                  up_user=m.db.upsert_user, owned=m.steam_client.get_owned_games,
+                  ens_lib=m.ensure_library)
 _db_writes = []
 m.has_snapshot = lambda s: False
 m.db.get_snapshot = lambda s: None
@@ -224,6 +264,8 @@ check("refresh while queued → not started again", m._refresh_in_background(QID
 _seen = {}
 m.ensure_snapshot = lambda sid, **kw: _seen.setdefault(sid, m.cache.get(m._status_key(sid)))
 m._record_snapshot_meta = lambda sid: None
+_lib_built = {}     # sid → build status at the moment the library was precomputed
+m.ensure_library = lambda sid: _lib_built.setdefault(sid, m.cache.get(m._status_key(sid)))
 _db_writes.clear()
 m.cache.set(m._status_key(QID), m._queued_status(), 60)
 m._run_build(QID, {})
@@ -232,10 +274,12 @@ check("worker: first build mirrors 'building' to the DB", _db_writes == ["buildi
 _db_writes.clear()
 m._run_build(QID2, None, True)
 check("worker: a refresh leaves the DB row alone at start", "building" not in _db_writes, _db_writes)
+check("worker: library precomputed BEFORE the status says ready",
+      _lib_built == {QID: "building", QID2: "building"} and m.cache.get(m._status_key(QID)) == "ready", _lib_built)
 
 (m.has_snapshot, m.ensure_snapshot, m.resolve_steam_id, m.is_private_owned_payload, m._record_snapshot_meta,
  m._sweep_charts, m._sweep_snapshots, m._BUILD_POOL, m.db.get_snapshot, m.db.upsert_snapshot,
- m.db.upsert_user, m.steam_client.get_owned_games) = _saved_fns.values()
+ m.db.upsert_user, m.steam_client.get_owned_games, m.ensure_library) = _saved_fns.values()
 
 # GC never sweeps the demo library (2026-11-18: a quiet month swept it → /demo/plan 404)
 _sv = dict(using=m.db.using_db, stale=m.db.stale_snapshots, clear=m.clear_snapshot,

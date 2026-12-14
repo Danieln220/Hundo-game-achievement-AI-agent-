@@ -23,6 +23,8 @@ from typing import Callable, Optional
 import pandas as pd
 
 from config import STEAM_ID
+from data_layer.frames import merged
+from data_layer.library import merged_view
 from data_layer.snapshot import load_frames
 from .graph import _match_owned_game
 
@@ -47,11 +49,15 @@ def _p(v: float) -> str:
     return f"{s}%"
 
 
-def _build_ctx(frames: dict) -> dict:
-    games, ach, pu = frames["games"], frames["achievements"], frames["player_unlocks"]
-    m = ach.merge(pu[["appid", "api_name", "achieved", "unlock_time"]],
-                  on=["appid", "api_name"], how="left")
-    m["achieved"] = m["achieved"].fillna(False).astype(bool)
+_M_COLS = ["appid", "display_name", "rarity_pct", "hidden", "achieved", "unlock_time"]
+
+
+def _build_ctx(frames: dict, steam_id: Optional[str] = None) -> dict:
+    games = frames["games"]
+    # The precomputed join (cards.arrow, mapped) when there is one; else join here.
+    # Only the columns the shapes read: every row filter below copies what it keeps.
+    m = merged_view(steam_id) if steam_id else None
+    m = m if m is not None else merged(frames)[_M_COLS]
     per = m.groupby("appid").agg(total=("achieved", "size"),
                                  unlocked=("achieved", "sum")).reset_index()
     per["pct"] = per["unlocked"] / per["total"] * 100
@@ -385,10 +391,11 @@ def fast_answer(question: str, steam_id: Optional[str] = None) -> Optional[dict]
             or re.search(r"\band\b", q, re.IGNORECASE) or _FALLTHROUGH.search(q)):
         return None
     try:
-        frames = load_frames(steam_id or STEAM_ID)
+        sid = steam_id or STEAM_ID
+        frames = load_frames(sid)
         if not frames or all(df.empty for df in frames.values()):
             return None
-        ctx = _build_ctx(frames)
+        ctx = _build_ctx(frames, sid)
         for key, include, exclude, fn in _SHAPES:
             if include.search(q) and not (exclude and exclude.search(q)):
                 ans = fn(q, ctx)

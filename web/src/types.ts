@@ -135,6 +135,9 @@ export interface LibGame {
   pct: number;
   avg: number;
   play: number;
+}
+// A game with its achievements (/library/game, and the summary's next-up game).
+export interface LibGameFull extends LibGame {
   achievements: Card[];
 }
 export interface Curator {
@@ -143,6 +146,7 @@ export interface Curator {
   closest: { game: string; pct: number; remaining: number } | null;
   stalled: { game: string; pct: number }[];
   beatable: { game: string; total: number; userPct: number; avg: number }[];
+  quickCards: Card[];   // the `quick` wins as full cards
 }
 export interface LibraryProfile {
   name: string;
@@ -154,13 +158,18 @@ export interface LibraryProfile {
   unlocked: number;
   total: number;
   overall: number;
+  // Set when the snapshot's achievement ceiling cut the least-played games.
+  ceiling?: { games: number; achievements: number } | null;
 }
+// /library is a SUMMARY (24.7b): cards come a page at a time from /library/cards.
 export interface LibraryData {
   profile: LibraryProfile;
-  cards: Card[];
   games: LibGame[];
   curator: Curator;
   mix: { common: number; uncommon: number; rare: number; ultra: number };
   flex: Card[];
   library: string[];
+  tiers: { all: number; ultra: number; rare: number; uncommon: number; common: number };
+  next: LibGameFull | null;   // the next-up game (curator's closest), with achievements
 }
+export interface CardPage { cards: Card[]; total: number }

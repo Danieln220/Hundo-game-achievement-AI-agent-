@@ -120,6 +120,19 @@ def _graph_for(steam_id: str, frames: dict):
     return app
 
 
+_BUSY = "⚠️ Your library is still being prepared on the server — please try again in a minute."
+
+
+def _frames(steam_id: str):
+    """load_frames, or None when a big profile's data can't be prepared right now
+    (the library child failed or the server is busy) — a normal answer, not a 500."""
+    try:
+        return load_frames(steam_id)
+    except Exception as exc:
+        print(f"[agent] frames unavailable for {steam_id}: {exc}")
+        return None
+
+
 def run(
     question: str,
     steam_id: Optional[str] = None,
@@ -151,7 +164,9 @@ def run(
             return {"answer": reply, "done": True, "llm_usage": dict(usage)}
 
         steam_id = steam_id or STEAM_ID
-        frames = load_frames(steam_id)
+        frames = _frames(steam_id)
+        if frames is None:
+            return {"answer": _BUSY, "done": True, "llm_usage": dict(usage)}
 
         if not frames or all(df.empty for df in frames.values()):
             return {
@@ -213,7 +228,10 @@ def run_stream(
         return
 
     steam_id = steam_id or STEAM_ID
-    frames = load_frames(steam_id)
+    frames = _frames(steam_id)
+    if frames is None:
+        yield "result", {"answer": _BUSY, "done": True, "llm_usage": dict(usage)}
+        return
     if not frames or all(df.empty for df in frames.values()):
         yield "result", {"answer": "No snapshot data found for this profile.", "done": True}
         return

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { DEMO_PROFILE, getLibrary, getPopular, refreshSession } from "../api";
-import type { Card, LibGame, LibraryData, SessionResult } from "../types";
+import { useEffect, useRef, useState } from "react";
+import { DEMO_PROFILE, getLibrary, getLibraryCards, getLibraryGame, getPopular, refreshSession } from "../api";
+import type { Card, LibGame, LibGameFull, LibraryData, SessionResult } from "../types";
 import { C, tierOf, tierColor, pctLabel, HOLO, STEAM_HEADER, onImgError } from "../tcTheme";
 import AchievementCard from "./AchievementCard";
 import CuratorDrawer from "./CuratorDrawer";
@@ -11,6 +11,7 @@ type FilterKey = "all" | "ultra" | "rare" | "uncommon" | "common";
 type ShowKey = "all" | "unlocked" | "locked";
 type SortKey = "rare" | "common" | "recent";
 
+const PAGE = 30;
 const FONT_MONO = "'JetBrains Mono',monospace";
 const FONT_HEAD = "'Chakra Petch',sans-serif";
 
@@ -71,8 +72,7 @@ export default function TrophyCase({ session, onSignOut, initialQuestion }: { se
   const [show, setShow] = useState<ShowKey>("all");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<SortKey>("rare");
-  const [game, setGame] = useState("all");
-  const [limit, setLimit] = useState(30);
+  const [game, setGame] = useState("all");   // "all" or an appid
   const [gameSearch, setGameSearch] = useState("");
   const [selected, setSelected] = useState<Card | null>(null);
   const [gameView, setGameView] = useState<LibGame | null>(null);
@@ -93,7 +93,34 @@ export default function TrophyCase({ session, onSignOut, initialQuestion }: { se
 
   useEffect(() => { getLibrary(session.steam_id).then(setLib).catch((e) => setError((e as Error).message)); }, [session.steam_id]);
   useEffect(() => { getPopular(session.steam_id).then((r) => setPopular(r.games)).catch(() => {}); }, [session.steam_id]);
-  useEffect(() => setLimit(30), [filter, show, search, sort, game]);
+
+  // The case's cards come a page at a time from the server (24.7b) — a big
+  // hunter's whole library is far too much to ship. Search waits 300 ms for
+  // typing to pause; a response for an outdated query is dropped.
+  const [q, setQ] = useState("");
+  useEffect(() => { const t = setTimeout(() => setQ(search.trim()), 300); return () => clearTimeout(t); }, [search]);
+  const [page, setPage] = useState<{ key: string; cards: Card[]; total: number } | null>(null);
+  const [pageErr, setPageErr] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const pageKey = JSON.stringify([filter, show, q, sort, game]);
+  const latestKey = useRef(pageKey);
+  latestKey.current = pageKey;
+  function fetchCards(offset: number) {
+    const key = pageKey;
+    return getLibraryCards(session.steam_id, { tier: filter, show, sort, q, appid: game === "all" ? null : Number(game), offset, limit: PAGE })
+      .then((r) => {
+        if (latestKey.current !== key) return;
+        setPageErr(null);
+        setPage((p) => (offset > 0 && p?.key === key ? { key, cards: [...p.cards, ...r.cards], total: r.total } : { key, ...r }));
+      })
+      .catch((e) => { if (latestKey.current === key) setPageErr((e as Error).message); });
+  }
+  // Only while the case tab is open, and never the same query twice.
+  useEffect(() => {
+    if (!lib || view !== "case" || page?.key === pageKey) return;
+    fetchCards(0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lib, view, pageKey]);
 
   // Escape closes the top-most modal (card detail first, then game drill-down).
   useEffect(() => {
@@ -119,29 +146,14 @@ export default function TrophyCase({ session, onSignOut, initialQuestion }: { se
   }, [lib, initialQuestion]);
   function openRoadmap(g = "") { setRoadmapGame(g); setRoadmapOpen(true); setSelected(null); setGameView(null); }
 
-  const filtered = useMemo(() => {
-    if (!lib) return [];
-    const q = search.trim().toLowerCase();
-    let out = lib.cards.filter((a) =>
-      (filter === "all" || tierOf(a.pct) === filter) &&
-      (show === "all" || (show === "unlocked" ? a.achieved : !a.achieved)) &&
-      (!q || a.name.toLowerCase().includes(q) || a.game.toLowerCase().includes(q)) &&
-      (game === "all" || a.game === game));
-    out = [...out];
-    if (sort === "rare") out.sort((a, b) => (a.pct ?? 101) - (b.pct ?? 101));
-    else if (sort === "common") out.sort((a, b) => (b.pct ?? -1) - (a.pct ?? -1));
-    else out.sort((a, b) => (b.achieved ? (b.t ?? 0) : -1) - (a.achieved ? (a.t ?? 0) : -1));
-    return out;
-  }, [lib, filter, show, search, sort, game]);
-
   if (error) return <div style={{ textAlign: "center", color: "#ef6a6a", padding: 60, fontFamily: FONT_MONO }}>Couldn't load your trophy case: {error}</div>;
   if (!lib) return <div style={{ textAlign: "center", color: C.inkDim, padding: 80, fontFamily: FONT_MONO }}>Cataloguing your case…</div>;
 
   const p = lib.profile;
   const rarest = lib.curator.rarest[0];
   const circ = 2 * Math.PI * 60;
-  const shown = filtered.slice(0, limit);
-  const gameNames = [...new Set(lib.cards.map((a) => a.game))].sort((a, b) => a.localeCompare(b));
+  const shown = page?.cards ?? [];
+  const gameOptions = lib.games.slice().sort((a, b) => a.game.localeCompare(b.game));
   const mixMax = Math.max(lib.mix.common, lib.mix.uncommon, lib.mix.rare, lib.mix.ultra, 1);
   const mixTotal = lib.mix.common + lib.mix.uncommon + lib.mix.rare + lib.mix.ultra;
   const elite = mixTotal ? Math.round((lib.mix.rare + lib.mix.ultra) / mixTotal * 100) : 0;
@@ -303,7 +315,7 @@ export default function TrophyCase({ session, onSignOut, initialQuestion }: { se
         <div style={hr} />
         <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
           {(["all", "ultra", "rare", "uncommon", "common"] as FilterKey[]).map((k) => {
-            const cnt = k === "all" ? lib.cards.length : lib.cards.filter((a) => tierOf(a.pct) === k).length;
+            const cnt = lib.tiers[k];
             const col = k === "all" ? C.gold : tierColor(k as any);
             return <button key={k} style={chipBtn(filter === k, col)} onClick={() => setFilter(k)}>{k[0].toUpperCase() + k.slice(1)} <span style={{ opacity: 0.6, fontSize: 11 }}>{cnt}</span></button>;
           })}
@@ -317,7 +329,7 @@ export default function TrophyCase({ session, onSignOut, initialQuestion }: { se
 
       {/* SEARCH + SORT */}
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", margin: "0 2px 16px" }}>
-        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search achievements or games…"
+        <input value={search} onChange={(e) => setSearch(e.target.value)} maxLength={100} placeholder="Search achievements or games…"
           style={{ flex: 1, minWidth: 200, background: C.case, color: C.ink, border: `1px solid ${C.edge}`, borderRadius: 10, padding: "10px 13px", fontSize: 13.5, fontFamily: "'Inter',sans-serif", outline: "none" }} />
         <div style={{ display: "flex", gap: 6 }}>
           {(["rare", "common", "recent"] as SortKey[]).map((k) => (
@@ -326,10 +338,15 @@ export default function TrophyCase({ session, onSignOut, initialQuestion }: { se
         </div>
         <select value={game} onChange={(e) => setGame(e.target.value)} style={{ background: C.case, color: C.ink, border: `1px solid ${C.edge}`, borderRadius: 10, padding: "9px 11px", fontSize: 12.5, fontFamily: "'Inter',sans-serif", outline: "none", maxWidth: 190, cursor: "pointer" }}>
           <option value="all">All games</option>
-          {gameNames.map((g) => <option key={g} value={g}>{g}</option>)}
+          {gameOptions.map((g) => <option key={g.app} value={String(g.app)}>{g.game}</option>)}
         </select>
-        <div style={{ fontFamily: FONT_MONO, fontSize: 11, color: C.inkFaint, whiteSpace: "nowrap" }}>{shown.length} of {filtered.length}</div>
+        <div style={{ fontFamily: FONT_MONO, fontSize: 11, color: C.inkFaint, whiteSpace: "nowrap" }}>{page ? `${shown.length} of ${page.total.toLocaleString()}` : ""}</div>
       </div>
+      {p.ceiling && (
+        <div style={{ fontFamily: FONT_MONO, fontSize: 11.5, color: C.inkDim, margin: "-6px 2px 14px" }}>
+          Showing your {p.gamesWithAch.toLocaleString()} most-played games with achievements — {p.ceiling.games.toLocaleString()} more ({p.ceiling.achievements.toLocaleString()} achievements) were left out to fit.
+        </div>
+      )}
 
       {/* GRID */}
       {shown.length > 0 ? (
@@ -337,11 +354,13 @@ export default function TrophyCase({ session, onSignOut, initialQuestion }: { se
           {shown.map((c) => <AchievementCard key={`${c.game}::${c.name}`} card={c} onClick={() => setSelected(c)} onGame={() => { const g = lib.games.find((x) => x.game === c.game); if (g) setGameView(g); }} />)}
         </div>
       ) : (
-        <div style={{ textAlign: "center", color: C.inkFaint, padding: 50, fontFamily: FONT_MONO, fontSize: 13 }}>No achievements match — try a different search or filter.</div>
+        <div style={{ textAlign: "center", color: pageErr ? "#ef6a6a" : C.inkFaint, padding: 50, fontFamily: FONT_MONO, fontSize: 13 }}>
+          {pageErr ? `Couldn't load achievements: ${pageErr}` : !page ? "Loading achievements…" : "No achievements match — try a different search or filter."}
+        </div>
       )}
-      {filtered.length > limit && (
+      {page && page.total > shown.length && (
         <div style={{ display: "flex", justifyContent: "center", marginTop: 18 }}>
-          <button onClick={() => setLimit((l) => l + 30)} style={{ background: "linear-gradient(180deg,#12151f,#0e111a)", color: "#c2c9d6", border: `1px solid ${C.edge}`, borderRadius: 999, padding: "9px 20px", fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: FONT_HEAD }}>Load more</button>
+          <button disabled={loadingMore} onClick={() => { setLoadingMore(true); fetchCards(shown.length).finally(() => setLoadingMore(false)); }} style={{ background: "linear-gradient(180deg,#12151f,#0e111a)", color: "#c2c9d6", border: `1px solid ${C.edge}`, borderRadius: 999, padding: "9px 20px", fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: FONT_HEAD }}>Load more</button>
         </div>
       )}
 
@@ -443,7 +462,7 @@ export default function TrophyCase({ session, onSignOut, initialQuestion }: { se
       )}
 
       {selected && <CardModal card={selected} onClose={() => setSelected(null)} onAsk={() => askCurator(`How do I unlock "${selected.name}" in ${selected.game}?`)} onGame={() => { const g = lib.games.find((x) => x.game === selected.game); setSelected(null); if (g) setGameView(g); }} />}
-      {gameView && <GameModal g={gameView} onClose={() => setGameView(null)} onRoadmap={() => openRoadmap(gameView.game)} onCard={(c) => { setGameView(null); setSelected(c); }} />}
+      {gameView && <GameModal g={gameView} steamId={session.steam_id} onClose={() => setGameView(null)} onRoadmap={() => openRoadmap(gameView.game)} onCard={(c) => { setGameView(null); setSelected(c); }} />}
 
       {!curatorOpen && (
         <button onClick={() => setCuratorOpen(true)} style={{ position: "fixed", right: 26, bottom: 26, zIndex: 40, display: "flex", alignItems: "center", gap: 9, padding: "13px 18px", border: "none", borderRadius: 999, cursor: "pointer", background: `linear-gradient(180deg,${C.gold},#c9991f)`, color: "#1a1303", fontFamily: FONT_HEAD, fontWeight: 700, fontSize: 14, letterSpacing: ".3px", boxShadow: "0 8px 24px -8px rgba(232,179,57,.6)" }}>✦ Ask the curator</button>
@@ -492,9 +511,20 @@ function CardModal({ card, onClose, onAsk, onGame }: { card: Card; onClose: () =
 }
 
 // ── Game drill-down modal ───────────────────────────────────────────────────────
-function GameModal({ g, onClose, onRoadmap, onCard }: { g: LibGame; onClose: () => void; onRoadmap: () => void; onCard: (c: Card) => void }) {
+function GameModal({ g, steamId, onClose, onRoadmap, onCard }: { g: LibGame | LibGameFull; steamId: string; onClose: () => void; onRoadmap: () => void; onCard: (c: Card) => void }) {
   const circ = 2 * Math.PI * 32;
-  const sorted = [...g.achievements].sort((a, b) =>
+  // The summary's games carry totals only; the achievements load on open
+  // (the next-up game already has them).
+  const [full, setFull] = useState<LibGameFull | null>("achievements" in g ? g : null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    if ("achievements" in g) { setFull(g); return; }
+    setFull(null); setErr(null);
+    let live = true;
+    getLibraryGame(steamId, g.app).then((r) => { if (live) setFull(r); }).catch((e) => { if (live) setErr((e as Error).message); });
+    return () => { live = false; };
+  }, [g, steamId]);
+  const sorted = [...(full?.achievements ?? [])].sort((a, b) =>
     (a.achieved === b.achieved) ? ((a.pct ?? 101) - (b.pct ?? 101)) : (a.achieved ? -1 : 1));
   return (
     <div onClick={onClose} style={modalBg}>
@@ -514,6 +544,7 @@ function GameModal({ g, onClose, onRoadmap, onCard }: { g: LibGame; onClose: () 
           </div>
           {g.unlocked < g.total && <button onClick={onRoadmap} style={{ ...ctaBtn, marginTop: 16 }}>✦ Build me a roadmap to 100%</button>}
           <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 16 }}>
+            {!full && <div style={{ color: err ? "#ef6a6a" : C.inkFaint, fontFamily: FONT_MONO, fontSize: 12, padding: 12, textAlign: "center" }}>{err ? `Couldn't load achievements: ${err}` : "Loading achievements…"}</div>}
             {sorted.map((a) => {
               const col = tierColor(tierOf(a.pct));
               return (

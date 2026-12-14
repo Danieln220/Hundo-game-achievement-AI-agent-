@@ -238,6 +238,44 @@ check("load_icons restores the full icon URL from the short parquet value",
 check("icon: non-Steam / empty values pass through unchanged",
       S._full_icon(S._short_icon("https://other.cdn/x.jpg")) == "https://other.cdn/x.jpg" and S._full_icon("") == "")
 
+# ---- 24.7b: achievement ceiling — most-played games first, both files cut ----
+class ThreeEach(FakeSteam):
+    """Every game has 3 achievements (A0..A2); the player unlocked A0."""
+    def get_schema_for_game(self, appid):
+        self._maybe_fail("schema", appid)
+        return {"game": {"availableGameStats": {"achievements": [
+            {"name": f"A{i}", "displayName": f"{appid}-{i}", "icon": ""} for i in range(3)]}}}
+    def get_player_achievements(self, sid, appid):
+        self._maybe_fail("ach", appid)
+        return {"playerstats": {"achievements": [{"apiname": f"A{i}", "achieved": int(i == 0), "unlocktime": 5} for i in range(3)]}}
+    def get_global_achievement_pct(self, appid):
+        self._maybe_fail("pct", appid)
+        return {"achievementpercentages": {"achievements": [{"name": f"A{i}", "percent": 10.0} for i in range(3)]}}
+
+PLAY = {0: 50, 1: 900, 2: 10, 3: 700, 4: 0, 5: 300}          # most-played: 1, 3, 5, 0, 2, 4
+ceil_owned = {"response": {"games": [{"appid": a, "name": f"G{a}", "playtime_forever": PLAY[a],
+                                      "has_community_visible_stats": True} for a in range(6)]}}
+real_max = S._MAX_ACHIEVEMENTS
+try:
+    S._MAX_ACHIEVEMENTS = 8                                   # fits 2 games (6); the 3rd would make 9
+    err, d = run_build(ThreeEach(owned=ceil_owned))
+    fr = S.frames_from_dir(d) if err is None else None
+    meta = json.loads((d / "meta.json").read_text()) if err is None else {}
+    S._MAX_ACHIEVEMENTS = 18                                  # exactly fits all 18
+    err2, d2 = run_build(ThreeEach(owned=ceil_owned))
+    meta2 = json.loads((d2 / "meta.json").read_text()) if err2 is None else {}
+finally:
+    S._MAX_ACHIEVEMENTS = real_max
+check("ceiling: keeps the most-played games (1, 3), in library order, cut from BOTH files",
+      err is None and list(fr["achievements"]["appid"]) == [1, 1, 1, 3, 3, 3]
+      and list(fr["player_unlocks"]["appid"]) == [1, 1, 1, 3, 3, 3]
+      and list(fr["achievements"]["display_name"]) == ["1-0", "1-1", "1-2", "3-0", "3-1", "3-2"],
+      f"{err!r} {list(fr['achievements']['appid']) if fr else None}")
+check("ceiling: games list untouched; meta records 4 games / 12 achievements cut",
+      err is None and len(fr["games"]) == 6 and meta.get("ceiling_dropped_games") == 4
+      and meta.get("ceiling_dropped_achievements") == 12, meta)
+check("ceiling: a library that exactly fits is not cut", err2 is None and meta2.get("ceiling_dropped_games") == 0, meta2)
+
 # ---- slice-sort == full sort, for shuffled arrival + uneven games + tiny chunks ----
 import random  # noqa: E402
 rnd, sd = random.Random(3), Path(tempfile.mkdtemp())

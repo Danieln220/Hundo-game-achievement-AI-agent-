@@ -22,6 +22,8 @@ from langgraph.graph import START, END, StateGraph
 
 from config import MAX_RETRIES, DEEPSEEK_MODEL_PRO, DEEPSEEK_MODEL_FLASH, ROADMAP_ENGINE
 from data_layer import steam_client
+from data_layer.frames import merged as merge_unlocks
+from data_layer.library import merged_view
 from .sandbox import run_user_code
 from .llm import call_llm, call_with_usage, current_usage
 from .search import web_search, cached_search, cached_json, cache_get, cache_put
@@ -1448,15 +1450,17 @@ ONE warm, encouraging opening sentence for an audit report (no stats dumps, no l
 human framing of where the player is at). Recent 2026 dates are valid, not errors."""
 
 
-def _audit_metrics(frames: dict[str, pd.DataFrame]) -> dict:
+def _audit_metrics(frames: dict[str, pd.DataFrame], steam_id: Optional[str] = None) -> dict:
     """Compute the full audit battery deterministically (22.2). These metrics are
     FIXED, so pure pandas beats LLM code-gen: instant, and it cannot crash the
     sandbox or return bad JSON. Keys and shapes match the old _AUDIT_GROUPS
     exactly, so the API response and the React AuditDashboard are unchanged."""
-    games, ach, pu = frames["games"], frames["achievements"], frames["player_unlocks"]
-    merged = ach.merge(pu[["appid", "api_name", "achieved", "unlock_time"]],
-                       on=["appid", "api_name"], how="left")
-    merged["achieved"] = merged["achieved"].fillna(False).astype(bool)
+    games = frames["games"]
+    # The precomputed join (cards.arrow, mapped) when there is one, else join here;
+    # narrow columns either way: every row filter below copies what it keeps (24.7b-2).
+    cols = ["appid", "display_name", "rarity_pct", "achieved", "unlock_time"]
+    merged = merged_view(steam_id) if steam_id else None
+    merged = merged[cols] if merged is not None else merge_unlocks(frames)[cols]
     gname = dict(zip(games["appid"], games["name"].astype(str)))
 
     total_ach = int(len(merged))
@@ -1523,7 +1527,7 @@ def audit_node(state: AgentState, frames: dict[str, pd.DataFrame]) -> AgentState
     value: the one-sentence narrative intro. (Open-ended questions keep the
     agent-writes-the-code design on the analysis route.)"""
     try:
-        data = _audit_metrics(frames)
+        data = _audit_metrics(frames, state.get("steam_id"))
     except Exception as exc:
         print(f"[audit] metric computation failed: {exc}")
         data = {}

@@ -12,8 +12,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pandas as pd  # noqa: E402
 
+import os  # noqa: E402
+
 from data_layer.frames import (  # noqa: E402
     frames_from_dir, GAMES_DTYPES, ACHIEVEMENTS_DTYPES, PLAYER_UNLOCKS_DTYPES,
+    write_mapped, version_of, merged as merge_unlocks, _mapped,
 )
 from data_layer.library import header_stats  # noqa: E402
 
@@ -116,6 +119,57 @@ try:
     ok, why = dtypes_ok(pe)
     check("empty parquet snapshot: typed, zero rows", ok and all(len(v) == 0 for v in pe.values()), why)
     check("empty parquet snapshot: header_stats works", header_stats(pe)["total"] == 0)
+
+    # ---- 24.7b-2 mapped Arrow files: identical frames, version-checked ----
+    def same(a, b):
+        return all(a[k].reset_index(drop=True).equals(b[k].reset_index(drop=True))
+                   and list(a[k].dtypes.astype(str)) == list(b[k].dtypes.astype(str)) for k in a)
+
+    write_mapped(d2, version_of(d2))
+    check("mapped (from parquet): files are used", _mapped(d2) is not None)
+    mp = frames_from_dir(d2)
+    check("mapped (from parquet): identical frames + dtypes", same(mp, pq))
+    for f_ in ("achievements.parquet", "unlocks.parquet"):
+        (d2 / f_).rename(d2 / (f_ + ".off"))
+    check("mapped: read without the parquet files", same(frames_from_dir(d2), pq))
+    for f_ in ("achievements.parquet", "unlocks.parquet"):
+        (d2 / (f_ + ".off")).rename(d2 / f_)
+    st = (d2 / "owned_games.json").stat()
+    os.utime(d2 / "owned_games.json", (st.st_atime, st.st_mtime + 10))   # a rebuild landed
+    check("mapped: stale version is ignored (falls back to parquet)", _mapped(d2) is None
+          and same(frames_from_dir(d2), pq))
+    write_mapped(d2, "123")                                              # tag != snapshot version
+    check("mapped: wrong tag is ignored", _mapped(d2) is None)
+
+    write_mapped(d3, version_of(d3))
+    me = frames_from_dir(d3)
+    ok, why = dtypes_ok(me)
+    check("mapped empty snapshot: typed, zero rows", _mapped(d3) is not None and ok
+          and all(len(v) == 0 for v in me.values()), why)
+
+    # legacy JSON → mapped: identical to the JSON frames (real local snapshots too)
+    real = Path("data/snapshot")
+    sources = [p_ for p_ in sorted(real.glob("*/")) if (p_ / "owned_games.json").exists()] if real.exists() else []
+    for i, src in enumerate(sources):
+        dst = tmp / f"real{i}"
+        shutil.copytree(src, dst)                                        # never write into data/snapshot
+        want = frames_from_dir(dst)
+        write_mapped(dst, version_of(dst))
+        got = frames_from_dir(dst)
+        check(f"mapped (legacy JSON, real #{i}, {len(want['achievements'])} achs): identical",
+              _mapped(dst) is not None and same(got, want))
+        plain = want["achievements"].merge(
+            want["player_unlocks"][["appid", "api_name", "achieved", "unlock_time"]],
+            on=["appid", "api_name"], how="left")
+        plain["achieved"] = plain["achieved"].fillna(False).astype(bool)
+        check(f"merged() == plain left join (real #{i})", merge_unlocks(got).equals(plain))
+
+    # merged(): duplicate unlock rows repeat rows exactly like the plain join
+    dup = {"achievements": pq["achievements"],
+           "player_unlocks": pd.concat([pq["player_unlocks"], pq["player_unlocks"].head(1)], ignore_index=True)}
+    plain = dup["achievements"].merge(dup["player_unlocks"], on=["appid", "api_name"], how="left")
+    plain["achieved"] = plain["achieved"].fillna(False).astype(bool)
+    check("merged(): duplicate unlock rows == plain join", merge_unlocks(dup).equals(plain) and len(plain) == 3)
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
