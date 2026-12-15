@@ -1,0 +1,28 @@
+# Hundo API on the VPS (24.2). Run from this folder: docker compose -p hundo up -d --build
+#
+# NO `ports:` anywhere, on purpose: a published Docker port BYPASSES ufw and would
+# put the API on the VPS's public IP. The API is reachable only inside this
+# compose network, by cloudflared, which dials OUT to Cloudflare (api.hundoai.app).
+services:
+  api:
+    build: ..
+    env_file: /opt/hundo/hundo.env          # the secrets (root-only, never in git)
+    environment:
+      CLIENT_IP_HEADER: cf-connecting-ip    # behind the tunnel X-Forwarded-For is forgeable
+    volumes:
+      - snapshots:/app/data/snapshot        # local copies survive rebuilds (Supabase is the source)
+    mem_limit: 1536m                        # the two bots on this box always keep ~1.5 GB
+    memswap_limit: 1536m
+    restart: unless-stopped
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate --config /etc/cloudflared/cloudflared.yml run
+    env_file: /opt/hundo/tunnel.env         # TUNNEL_TOKEN only — the API's secrets stay out
+    volumes:
+      - ./cloudflared.yml:/etc/cloudflared/cloudflared.yml:ro
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes:
+  snapshots:

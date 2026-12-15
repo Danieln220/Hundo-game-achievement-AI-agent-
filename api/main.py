@@ -30,7 +30,7 @@ from config import (
     RATE_LIMIT_STATUS_PER_MIN, MAX_QUESTION_CHARS, MAX_HISTORY_TURNS,
     MAX_HISTORY_ANSWER_CHARS,
     SNAPSHOT_TTL_DAYS, PUBLIC_API_URL, FRONTEND_URL, ANSWER_CACHE_TTL_SECONDS,
-    SNAPSHOT_WAIT_MAX, AUTH_SECRET, AUTH_TOKEN_TTL_DAYS,
+    SNAPSHOT_WAIT_MAX, AUTH_SECRET, AUTH_TOKEN_TTL_DAYS, CLIENT_IP_HEADER,
     DEMO_STEAM_ID, DEMO_ALIAS, DEMO_DISPLAY_NAME, DEMO_ASK_PER_DAY,
 )
 from agent import run, run_stream, make_chart, distill_memory, fast_answer, howto_identity
@@ -140,17 +140,17 @@ app = FastAPI(title="Hundo API", version="1.0", description="Steam achievement A
 # browser sees a CORS error instead of the friendly "slow down" message.
 
 def _client_ip(request: Request) -> str:
-    """Real client IP. On Render/Vercel we sit behind a proxy, so the original
-    client is the first hop in X-Forwarded-For.
+    """Real client IP, from CLIENT_IP_HEADER (config.py): X-Forwarded-For's first
+    hop on Render, CF-Connecting-IP behind the Cloudflare Tunnel (VPS, 24.2).
     Spoof-checked LIVE 2026-09-19 (23.2a): sending `X-Forwarded-For: 9.9.9.9` (and
     a two-hop variant) to the deployed API still yielded the real client IP —
     Render's edge REPLACES the client-supplied header, so the first hop is
     trustworthy there. Do NOT switch to the rightmost hop: behind extra internal
     proxies that is an internal IP and would put every user in ONE bucket.
     Re-run that curl test if the hosting/proxy setup ever changes."""
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        return xff.split(",")[0].strip()
+    hdr = request.headers.get(CLIENT_IP_HEADER)
+    if hdr:
+        return hdr.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
 
 
@@ -1124,6 +1124,20 @@ def _trim_loop():
 
 
 threading.Thread(target=_trim_loop, daemon=True).start()
+
+
+def _keepalive_loop():
+    """24.6: a free Supabase project pauses after ~7 days without DB activity
+    (the Sept outage). One cheap read a day keeps it awake while the API runs."""
+    while True:
+        try:
+            db.get_snapshot(DEMO_STEAM_ID or "0")
+        except Exception as exc:
+            print(f"[keepalive] supabase read failed: {exc}")
+        time.sleep(86400)
+
+
+threading.Thread(target=_keepalive_loop, daemon=True).start()
 
 # Clear any charts left over from a previous run on boot.
 _sweep_charts()

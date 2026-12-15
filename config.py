@@ -30,6 +30,11 @@ CORS_ORIGINS = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(","
 # Steam OpenID sign-in (convenience). PUBLIC_API_URL is this API's own public base
 # (used for the OpenID return_to/realm — required because behind a proxy FastAPI
 # otherwise sees http). FRONTEND_URL is where we send the user back after login.
+# Which request header carries the real client IP (rate limits key on it).
+# Render: X-Forwarded-For (its edge REPLACES the client's copy). Behind a
+# Cloudflare Tunnel set CF-Connecting-IP: there X-Forwarded-For keeps whatever
+# the client sent as the first hop, so trusting it lets anyone pick their IP.
+CLIENT_IP_HEADER = os.environ.get("CLIENT_IP_HEADER", "x-forwarded-for").strip().lower()
 PUBLIC_API_URL = os.environ.get("PUBLIC_API_URL", "http://localhost:8000").rstrip("/")
 FRONTEND_URL = (
     os.environ.get("FRONTEND_URL")

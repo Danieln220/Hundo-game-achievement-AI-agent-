@@ -1,0 +1,5 @@
+# Where the tunnel sends api.hundoai.app (the token says WHICH tunnel; this says where to).
+ingress:
+  - hostname: api.hundoai.app
+    service: http://api:8000
+  - service: http_status:404

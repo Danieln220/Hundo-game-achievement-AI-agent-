@@ -381,5 +381,20 @@ check("/ask/stream: shared guide is one instant result event, no agent run",
       _runs == [A] and body.count("event: result") == 1 and '"cached": true' in body, (_runs, body[:120]))
 m.run, m.fast_answer, m.db.log_query = _saved_ask["run"], _saved_ask["fast"], _saved_ask["log"]
 
+# 24.2 (VPS behind a Cloudflare Tunnel): the client IP comes from CF-Connecting-IP;
+# a client-sent X-Forwarded-For must NOT choose the rate-limit bucket there.
+from starlette.requests import Request as _Req
+def _req(h): return _Req({"type": "http", "headers": [(k.lower().encode(), v.encode()) for k, v in h.items()],
+                          "client": ("172.18.0.3", 1)})
+_saved_hdr = m.CLIENT_IP_HEADER
+check("client ip (Render default): first X-Forwarded-For hop",
+      m._client_ip(_req({"X-Forwarded-For": "1.2.3.4, 10.0.0.1"})) == "1.2.3.4")
+m.CLIENT_IP_HEADER = "cf-connecting-ip"
+check("client ip (tunnel): CF-Connecting-IP wins over a forged X-Forwarded-For",
+      m._client_ip(_req({"X-Forwarded-For": "6.6.6.6", "CF-Connecting-IP": "1.2.3.4"})) == "1.2.3.4")
+check("client ip (tunnel): no CF header → the socket peer, never X-Forwarded-For",
+      m._client_ip(_req({"X-Forwarded-For": "6.6.6.6"})) == "172.18.0.3")
+m.CLIENT_IP_HEADER = _saved_hdr
+
 print(f"\n{'ALL PASSED' if not fails else f'{fails} FAILED'}")
 sys.exit(1 if fails else 0)
