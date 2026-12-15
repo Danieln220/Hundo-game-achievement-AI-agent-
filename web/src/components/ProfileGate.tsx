@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { DEMO_PROFILE, health, saveAuthToken, session, sessionStatus, steamLoginUrl, withWake as apiWithWake } from "../api";
+import { DEMO_PROFILE, health, isPrivateProfile, saveAuthToken, session, sessionStatus, steamLoginUrl, withWake as apiWithWake } from "../api";
 import type { SessionResult } from "../types";
 
 const POLL_MS = 1500; // how often to poll /session/status while a snapshot builds
@@ -8,6 +8,8 @@ const POLL_MS = 1500; // how often to poll /session/status while a snapshot buil
 // the progress counter frozen — the build-lock TTL means a retry can take over.
 const POLL_MAX_MS = 15 * 60 * 1000;
 const POLL_STALL_MS = 3 * 60 * 1000;
+// Steam's own privacy page for whoever is logged in to steamcommunity.com.
+const STEAM_PRIVACY_URL = "https://steamcommunity.com/my/edit/settings";
 const STUCK_MSG =
   "The profile build stopped making progress — it may have been interrupted. Please try again.";
 
@@ -43,6 +45,9 @@ export default function ProfileGate({
   const [busy, setBusy] = useState<"demo" | "paste" | "profile" | "signin">("profile");
   const [waking, setWaking] = useState(false); // server cold-starting — retrying quietly
   const [error, setError] = useState<string | null>(null);
+  // The profile Steam reported as private (24.4) → the fix-it panel, whose
+  // "try again" reloads exactly this. /session re-checks Steam on every call.
+  const [privateFor, setPrivateFor] = useState<string | null>(null);
   // Real build progress (done/total/pct) from the server; null until the first
   // progress tick (or for the fast cached path, which never shows a bar).
   const [progress, setProgress] = useState<{ done: number; total: number; pct: number } | null>(null);
@@ -93,6 +98,7 @@ export default function ProfileGate({
     setLoading(true);
     setBusy("signin");
     setError(null);
+    setPrivateFor(null);
     setProgress(null);
     setQueued(false);
     try {
@@ -118,6 +124,7 @@ export default function ProfileGate({
     // No `profile` argument = the paste row's own button/Enter.
     setBusy(profile === undefined ? "paste" : p === DEMO_PROFILE ? "demo" : "profile");
     setError(null);
+    setPrivateFor(null);
     setProgress(null);
     setQueued(false);
     try {
@@ -157,7 +164,8 @@ export default function ProfileGate({
           return;
         }
         if (st.status === "failed") {
-          setError(st.error);
+          if (isPrivateProfile(st.error)) setPrivateFor(p);
+          else setError(st.error);
           setLoading(false);
           setProgress(null);
           return;
@@ -174,7 +182,8 @@ export default function ProfileGate({
         setProgress(st.progress);
       }
     } catch (e) {
-      setError((e as Error).message);
+      if (isPrivateProfile(e)) setPrivateFor(p);
+      else setError((e as Error).message);
       setLoading(false);
       setWaking(false);
       setProgress(null);
@@ -274,6 +283,37 @@ export default function ProfileGate({
         </div>
       )}
       {error && <p className="error">{error}</p>}
+      {privateFor && !loading && (
+        <div className="gate-private" role="alert">
+          <p className="gate-private-title">This Steam profile keeps its games private</p>
+          <p className="muted small">
+            Hundo can only read what Steam shows publicly. Fixing it takes about 30 seconds:
+          </p>
+          <ol>
+            <li>
+              <a href={STEAM_PRIVACY_URL} target="_blank" rel="noopener noreferrer">
+                Open your Steam privacy settings ↗
+              </a>
+            </li>
+            <li>Set <b>My profile</b> to <b>Public</b></li>
+            <li>Set <b>Game details</b> to <b>Public</b> <span className="muted">(not “Friends only”)</span></li>
+            <li className="muted">
+              Optional: untick <i>Always keep my total playtime private</i> — otherwise
+              playtime questions come back empty.
+            </li>
+          </ol>
+          <p className="muted small">
+            Steam saves it instantly; it can take a minute to show up here. Not your
+            profile? Only its owner can change this.
+          </p>
+          <div className="gate-private-actions">
+            <button onClick={() => load(privateFor)}>I’ve changed it — try again</button>
+            {demoOn && (
+              <button className="demo-btn" onClick={() => load(DEMO_PROFILE)}>Try the demo instead</button>
+            )}
+          </div>
+        </div>
+      )}
 
       <details className="hint">
         <summary>Where do I find this?</summary>

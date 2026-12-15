@@ -277,6 +277,21 @@ check("worker: a refresh leaves the DB row alone at start", "building" not in _d
 check("worker: library precomputed BEFORE the status says ready",
       _lib_built == {QID: "building", QID2: "building"} and m.cache.get(m._status_key(QID)) == "ready", _lib_built)
 
+# 24.4: a private profile → 403 with the message the frontend's panel keys on;
+# "I've changed it — try again" must re-check Steam, not replay the failure.
+m.is_private_owned_payload = _saved_fns["is_private"]
+m.steam_client.get_owned_games = lambda s: {"response": {}}          # Steam's private shape
+_db_writes.clear(); _submitted.clear()
+r = c.post("/session", json={"profile": "somebody"}, headers={"X-Forwarded-For": ip()})
+check("private: /session → 403 with the message the panel recognises",
+      r.status_code == 403 and r.json()["detail"].startswith("This Steam profile is private")
+      and m.PRIVATE_PROFILE_MSG.startswith("This Steam profile is private"), (r.status_code, r.text[:80]))
+check("private: recorded as failed, no build started", _db_writes == ["failed"] and _submitted == [], (_db_writes, _submitted))
+m.steam_client.get_owned_games = lambda s: {"response": {"game_count": 1, "games": [{"appid": 1}]}}   # now public
+r = c.post("/session", json={"profile": "somebody"}, headers={"X-Forwarded-For": ip()})
+check("private: retry after going public starts the build (old failure not replayed)",
+      r.status_code == 200 and r.json().get("status") == "building" and len(_submitted) == 1, (r.status_code, r.text[:80]))
+
 (m.has_snapshot, m.ensure_snapshot, m.resolve_steam_id, m.is_private_owned_payload, m._record_snapshot_meta,
  m._sweep_charts, m._sweep_snapshots, m._BUILD_POOL, m.db.get_snapshot, m.db.upsert_snapshot,
  m.db.upsert_user, m.steam_client.get_owned_games, m.ensure_library) = _saved_fns.values()

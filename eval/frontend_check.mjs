@@ -19,7 +19,7 @@ const dir = mkdtempSync(join(tmpdir(), "hundo-fe-"));
 const entry = join(dir, "entry.ts");
 writeFileSync(entry, `
 export { safeUrl } from "${process.cwd()}/web/src/safeUrl";
-export { askStream, apiError, ApiError, isWaking } from "${process.cwd()}/web/src/api";
+export { askStream, apiError, ApiError, isWaking, isPrivateProfile } from "${process.cwd()}/web/src/api";
 `);
 const out = join(dir, "bundle.mjs");
 await build({
@@ -27,7 +27,7 @@ await build({
   define: { "import.meta.env.VITE_API_URL": '"http://api.test"' },
   logLevel: "silent",
 });
-const { safeUrl, askStream, apiError, ApiError } = await import("file://" + out);
+const { safeUrl, askStream, apiError, ApiError, isPrivateProfile } = await import("file://" + out);
 
 // ── (e) safeUrl ──────────────────────────────────────────────────────────────
 globalThis.window = { location: { origin: "https://hundoai.vercel.app" } };
@@ -95,6 +95,15 @@ check("multi-line data frame parsed", multi.answer === "multi", JSON.stringify(m
 // apiError on a non-JSON body falls back to the status line
 const e2 = await apiError({ status: 500, headers: { get: () => null }, json: async () => { throw new Error("nope"); } });
 check("non-JSON error body → status message", e2.message.includes("500"), e2.message);
+
+// 24.4: what opens the private-profile panel
+check("private: /session 403 → panel", isPrivateProfile(new ApiError("anything", 403)));
+check("private: a build that failed with the server's private message → panel",
+      isPrivateProfile("This Steam profile is private. Set 'Game details' to Public…"));
+check("private: the same text inside an Error → panel", isPrivateProfile(new Error("This Steam profile is private.")));
+check("private: other failures stay plain errors",
+      !isPrivateProfile(new ApiError("No Steam account found", 404)) && !isPrivateProfile("Build failed") &&
+      !isPrivateProfile(new ApiError("Rate limit reached", 429)) && !isPrivateProfile(null));
 
 const passed = results.filter(Boolean).length;
 console.log(`\n  ${passed} passed, ${results.length - passed} failed`);

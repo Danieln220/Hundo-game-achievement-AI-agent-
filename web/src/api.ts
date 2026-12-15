@@ -55,6 +55,14 @@ export const isWaking = (e: unknown): boolean =>
   e instanceof TypeError ||
   (e instanceof ApiError && [502, 503, 504].includes(e.status ?? 0));
 
+// 24.4: Steam says this profile hides its games. /session answers 403 up front; a
+// build that only finds out later fails with the server's PRIVATE_PROFILE_MSG
+// (data_layer/snapshot.py), which starts with this text — keep the two in sync.
+const PRIVATE_PREFIX = "This Steam profile is private";
+export const isPrivateProfile = (e: unknown): boolean =>
+  (e instanceof ApiError && e.status === 403) ||
+  (typeof e === "string" ? e : e instanceof Error ? e.message : "").startsWith(PRIVATE_PREFIX);
+
 // Retry schedule while the free-tier host boots (~85s total), then give up.
 const WAKE_DELAYS_MS = [3000, 5000, 8000, 10000, 10000, 10000, 10000, 10000, 10000, 10000];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
