@@ -381,6 +381,48 @@ check("/ask/stream: shared guide is one instant result event, no agent run",
       _runs == [A] and body.count("event: result") == 1 and '"cached": true' in body, (_runs, body[:120]))
 m.run, m.fast_answer, m.db.log_query = _saved_ask["run"], _saved_ask["fast"], _saved_ask["log"]
 
+# 24.3: global daily AI spend cap. Every agent run's token usage is priced and summed
+# per UTC day; at the cap new agent runs stop, fast-path answers keep working.
+_sv3 = dict(run=m.run, fast=m.fast_answer, log=m.db.log_query, key=m._spend_key, cap=m.LLM_DAILY_BUDGET_USD)
+_ran = []
+def _paid_run(q, steam_id=None, history=None, with_insight=False, memory=None):
+    _ran.append(q)
+    return {"answer": "ok", "route": "analysis", "done": True,
+            "llm_usage": {"llm_calls": 1, "prompt_tokens": 1_000_000, "cache_hit_tokens": 250_000,
+                          "completion_tokens": 100_000}}
+def _paid_stream(q, steam_id=None, history=None, with_insight=False, memory=None):
+    yield "result", _paid_run(q)
+_sv3["stream"] = m.run_stream
+m.run, m.run_stream, m.db.log_query = _paid_run, _paid_stream, (lambda *a, **kw: None)
+m.fast_answer = lambda q, s: ({"answer": "fast", "route": "fastpath:x", "done": True} if q == "FAST" else None)
+m._spend_key = lambda: "llm:spend:test-" + _RUN
+m.LLM_DAILY_BUDGET_USD = 1.5
+SA = "76561190000000021"
+def _ask(q):
+    return c.post("/ask", json={"question": q, "steam_id": SA}, headers={"X-Forwarded-For": ip()})
+# 750k miss × 1.32 + 250k hit × 0.044 + 100k out × 3.96 = 0.99 + 0.011 + 0.396 = $1.397
+r = _ask("spend one")
+check("spend cap: a run's tokens are priced into the day's total (micro-USD)",
+      r.status_code == 200 and m.cache.incr(m._spend_key(), 60, 0) == 1_397_000, m.cache.incr(m._spend_key(), 60, 0))
+r = _ask("spend two")
+check("spend cap: under the cap ($1.397 < $1.50) the next question still runs",
+      r.status_code == 200 and _ran == ["spend one", "spend two"])
+r = _ask("spend three")
+check("spend cap: at/over the cap → 429 with the friendly message, agent NOT run",
+      r.status_code == 429 and "today's limit" in r.json().get("detail", "") and len(_ran) == 2, (r.status_code, r.text[:90]))
+body = c.post("/ask/stream", json={"question": "spend four", "steam_id": SA}, headers={"X-Forwarded-For": ip()}).text
+check("spend cap: /ask/stream answers with the message as one result event, agent NOT run",
+      "today's limit" in body and body.count("event: result") == 1 and len(_ran) == 2, body[:120])
+r = _ask("FAST")
+check("spend cap: fast-path answers still work at the cap", r.status_code == 200 and r.json().get("answer") == "fast")
+m._spend_key = lambda: "llm:spend:test-nextday-" + _RUN
+check("spend cap: a new UTC day starts from zero", _ask("next day").status_code == 200 and _ran[-1] == "next day")
+m.LLM_DAILY_BUDGET_USD = 0
+m._spend_key = lambda: "llm:spend:test-" + _RUN
+check("spend cap: 0 disables it", _ask("disabled").status_code == 200)
+m.run, m.run_stream, m.fast_answer, m.db.log_query, m._spend_key, m.LLM_DAILY_BUDGET_USD = (
+    _sv3["run"], _sv3["stream"], _sv3["fast"], _sv3["log"], _sv3["key"], _sv3["cap"])
+
 # 24.2 (VPS behind a Cloudflare Tunnel): the client IP comes from CF-Connecting-IP;
 # a client-sent X-Forwarded-For must NOT choose the rate-limit bucket there.
 from starlette.requests import Request as _Req

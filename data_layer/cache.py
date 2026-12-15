@@ -67,15 +67,15 @@ def _mem_sweep_locked() -> None:
             _mem.pop(k, None)
 
 
-def _mem_incr(key: str, ttl_seconds: int) -> int:
+def _mem_incr(key: str, ttl_seconds: int, by: int = 1) -> int:
     with _mem_lock:
         entry = _mem.get(key)
         if _mem_alive(entry):
-            entry[0] += 1
+            entry[0] += by
             return entry[0]
         _mem_sweep_locked()
-        _mem[key] = [1, time.time() + ttl_seconds]
-        return 1
+        _mem[key] = [by, time.time() + ttl_seconds]
+        return by
 
 
 def _mem_ttl(key: str) -> int:
@@ -86,8 +86,9 @@ def _mem_ttl(key: str) -> int:
         return max(0, int(entry[1] - time.time()))
 
 
-def incr(key: str, ttl_seconds: int) -> int:
-    """Increment a counter, setting its TTL on the first hit (fixed window).
+def incr(key: str, ttl_seconds: int, by: int = 1) -> int:
+    """Increment a counter by `by` (0 = read it), setting its TTL on the first hit
+    (fixed window).
 
     Limits FAIL CLOSED (23.2b): if Redis errors, the count comes from this
     instance's in-memory window instead of 0. Per-instance limiting is weaker
@@ -98,11 +99,11 @@ def incr(key: str, ttl_seconds: int) -> int:
         try:
             # EXPIRE ... NX only sets the TTL when the key has none, so the window
             # starts on the first request and doesn't slide on every hit.
-            res = _pipeline([["INCR", key], ["EXPIRE", key, str(ttl_seconds), "NX"]])
+            res = _pipeline([["INCRBY", key, str(by)], ["EXPIRE", key, str(ttl_seconds), "NX"]])
             return int(res[0])
         except Exception:
-            return _mem_incr(key, ttl_seconds)
-    return _mem_incr(key, ttl_seconds)
+            return _mem_incr(key, ttl_seconds, by)
+    return _mem_incr(key, ttl_seconds, by)
 
 
 def ttl(key: str) -> int:

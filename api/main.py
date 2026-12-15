@@ -32,6 +32,7 @@ from config import (
     SNAPSHOT_TTL_DAYS, PUBLIC_API_URL, FRONTEND_URL, ANSWER_CACHE_TTL_SECONDS,
     SNAPSHOT_WAIT_MAX, AUTH_SECRET, AUTH_TOKEN_TTL_DAYS, CLIENT_IP_HEADER,
     DEMO_STEAM_ID, DEMO_ALIAS, DEMO_DISPLAY_NAME, DEMO_ASK_PER_DAY,
+    LLM_DAILY_BUDGET_USD, LLM_PRICE_PER_M,
 )
 from agent import run, run_stream, make_chart, distill_memory, fast_answer, howto_identity
 from data_layer import steam_client
@@ -395,6 +396,35 @@ def _demo_quota_ok() -> bool:
 
 _DEMO_LIMIT_MSG = ("The demo has answered its questions for today — sign in through Steam "
                    "to ask about your own library (no limit).")
+
+
+def _spend_key() -> str:
+    return "llm:spend:" + time.strftime("%Y-%m-%d", time.gmtime())   # micro-USD, per UTC day
+
+
+def _budget_ok() -> bool:
+    """24.3: global daily cap on AI spend (all users together). Per-IP limits
+    can't stop many visitors at once. Checked before an agent run; a few runs
+    already in flight can overshoot by cents. Reads fail closed like the limiter."""
+    if LLM_DAILY_BUDGET_USD <= 0:
+        return True
+    return cache.incr(_spend_key(), 2 * 86400, 0) < LLM_DAILY_BUDGET_USD * 1_000_000
+
+
+def _record_spend(usage: dict | None) -> None:
+    """Add a finished run's estimated cost. tokens × USD-per-1M = micro-USD."""
+    if not usage:
+        return
+    miss, hit, out = LLM_PRICE_PER_M
+    cached = int(usage.get("cache_hit_tokens") or 0)
+    micro = int(max(int(usage.get("prompt_tokens") or 0) - cached, 0) * miss
+                + cached * hit + int(usage.get("completion_tokens") or 0) * out)
+    if micro > 0:
+        cache.incr(_spend_key(), 2 * 86400, micro)
+
+
+_BUDGET_MSG = ("Hundo's AI has reached today's limit — it resets at midnight UTC. Quick "
+               "answers (rarest, closest to 100%, totals…) and guides already asked still work.")
 
 
 def _resolve_ask(req: AskReq) -> tuple[str, bool]:
@@ -987,6 +1017,8 @@ def ask(req: AskReq, request: Request):
         return hit
     if demo and not _demo_quota_ok():
         raise HTTPException(status_code=429, detail=_DEMO_LIMIT_MSG)
+    if not _budget_ok():
+        raise HTTPException(status_code=429, detail=_BUDGET_MSG)
     result = run(
         req.question,
         steam_id=sid,
@@ -994,6 +1026,7 @@ def ask(req: AskReq, request: Request):
         with_insight=req.with_insight,
         memory=mem,
     )
+    _record_spend(result.get("llm_usage"))
     db.log_query(sid, req.question, result.get("route"),
                  int((time.perf_counter() - t0) * 1000), usage=result.get("llm_usage"))
     if mem_ok:
@@ -1037,6 +1070,9 @@ def ask_stream(req: AskReq, request: Request):
         if demo and not _demo_quota_ok():
             yield _sse("result", {"answer": f"⚠️ {_DEMO_LIMIT_MSG}", "done": True})
             return
+        if not _budget_ok():
+            yield _sse("result", {"answer": f"⚠️ {_BUDGET_MSG}", "done": True})
+            return
         for kind, payload in run_stream(
             req.question,
             steam_id=sid,
@@ -1049,6 +1085,7 @@ def ask_stream(req: AskReq, request: Request):
             elif kind == "token":
                 yield _sse("token", {"text": payload})
             else:
+                _record_spend(payload.get("llm_usage"))
                 db.log_query(sid, req.question, payload.get("route"),
                              int((time.perf_counter() - t0) * 1000),
                              usage=payload.get("llm_usage"))
