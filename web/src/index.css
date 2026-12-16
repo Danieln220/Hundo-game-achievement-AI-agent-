@@ -754,3 +754,4 @@ html { scroll-behavior: smooth; }
 .fb-cancel { background: transparent; color: var(--ink-dim); border: 1px solid var(--edge); }
 .fb-send { background: linear-gradient(180deg, var(--gold), #c9991f); color: #1a1303; border: none; }
 .fb-send:disabled { opacity: .5; cursor: default; }
+.fb-note a { color: var(--ink-dim); }

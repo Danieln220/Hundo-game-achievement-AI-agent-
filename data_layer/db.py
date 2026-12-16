@@ -258,6 +258,20 @@ def delete_memory(steam_id: str) -> None:
         pass
 
 
+
+def prune_query_log(cutoff_iso: str) -> int | None:
+    """24.10: delete query_log rows older than `cutoff_iso` (the privacy page
+    promises typed questions are kept 12 months). Returns the HTTP status."""
+    if not using_db():
+        return None
+    try:
+        return requests.delete(f"{SUPABASE_URL}/rest/v1/query_log",
+                               params={"created_at": f"lt.{cutoff_iso}"},
+                               headers=_headers("return=minimal"), timeout=_TIMEOUT).status_code
+    except requests.RequestException:
+        return None
+
+
 def stale_snapshots(cutoff_iso: str) -> list[str]:
     """SteamIDs whose snapshot was built before `cutoff_iso` (for cache GC).
     Best-effort — returns [] on error or when the DB is off."""

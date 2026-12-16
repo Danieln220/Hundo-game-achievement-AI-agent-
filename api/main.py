@@ -1242,6 +1242,14 @@ def _trim_loop():
 threading.Thread(target=_trim_loop, daemon=True).start()
 
 
+QUERY_LOG_KEEP_DAYS = 365
+
+
+def _query_log_cutoff() -> str:
+    from datetime import datetime, timezone, timedelta
+    return (datetime.now(timezone.utc) - timedelta(days=QUERY_LOG_KEEP_DAYS)).isoformat()
+
+
 def _keepalive_loop():
     """24.6: a free Supabase project pauses after ~7 days without DB activity
     (the Sept outage). One cheap read a day keeps it awake while the API runs."""
@@ -1252,6 +1260,7 @@ def _keepalive_loop():
             # log as "demo", so that row has to exist (idempotent upsert).
             if DEMO_STEAM_ID:
                 db.upsert_user(DEMO_ALIAS, persona=DEMO_DISPLAY_NAME)
+            db.prune_query_log(_query_log_cutoff())   # 24.10: privacy page promises 12 months
         except Exception as exc:
             print(f"[keepalive] supabase read failed: {exc}")
         time.sleep(86400)

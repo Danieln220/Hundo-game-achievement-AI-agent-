@@ -463,7 +463,7 @@ export default function Landing({ onLoaded }: { onLoaded: (s: SessionResult, que
           </div>
         </div>
         <footer className="landing-foot">
-          <span>Hundo · not associated with Valve Corp. · <Feedback page="landing" className="fb-link" /></span>
+          <span>Hundo · not associated with Valve Corp. · <Feedback page="landing" className="fb-link" /> · <a className="fb-link" href="/privacy">Privacy</a></span>
           <span>Steam only for now · nothing to install · your game details must be set to Public</span>
         </footer>
       </section>

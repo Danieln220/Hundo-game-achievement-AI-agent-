@@ -56,7 +56,7 @@ export default function Feedback({ page, steamId, className, style }: {
             <label className="fb-label" htmlFor="fb-email">Email, for founder pricing ($49 lifetime, first 500) <span className="fb-opt">optional</span></label>
             <input id="fb-email" className="fb-input" type="email" maxLength={254} autoComplete="email"
               value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
-            <p className="fb-note">We'll only email you about founder pricing.</p>
+            <p className="fb-note">We'll only email you about founder pricing · <a href="/privacy" target="_blank" rel="noopener">Privacy</a></p>
             {err && <p className="fb-err" role="alert">{err}</p>}
             <div className="fb-actions">
               <button type="button" className="fb-cancel" onClick={() => dlg.current?.close()}>Cancel</button>

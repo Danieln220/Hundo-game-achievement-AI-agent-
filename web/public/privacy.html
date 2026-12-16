@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy · Hundo</title>
+  <meta name="description" content="What Hundo stores, who handles it, and how to get it deleted." />
+  <meta name="theme-color" content="#0a0c12" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script defer src="/_vercel/insights/script.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; background: #0a0c12; color: #e8ecf4; font: 16px/1.65 "Inter", system-ui, -apple-system, sans-serif; }
+    main { max-width: 680px; margin: 0 auto; padding: 40px 20px 72px; }
+    a { color: #e8b339; text-underline-offset: 3px; }
+    .back { font-size: 14px; color: #8a93a8; text-decoration: none; }
+    .back:hover { color: #e8b339; }
+    h1, h2 { font-family: "Chakra Petch", system-ui, sans-serif; line-height: 1.25; text-wrap: balance; }
+    h1 { font-size: 32px; margin: 22px 0 4px; }
+    h2 { font-size: 20px; margin: 36px 0 8px; color: #e8b339; }
+    .date { color: #8a93a8; font-size: 14px; margin: 0 0 20px; }
+    .lede { font-size: 17px; }
+    ul { padding-left: 1.2em; margin: 8px 0; }
+    li { margin: 6px 0; }
+    b { color: #fff; font-weight: 600; }
+    .note { color: #8a93a8; font-size: 14px; }
+    .box { border: 1px solid #262c3d; border-left: 3px solid #e8b339; border-radius: 10px; padding: 14px 18px; background: rgba(232,179,57,.04); }
+    footer { margin-top: 48px; padding-top: 18px; border-top: 1px solid #262c3d; color: #5b6478; font-size: 13px; }
+  </style>
+</head>
+<body>
+<main>
+  <a class="back" href="/">← Back to Hundo</a>
+  <h1>Privacy</h1>
+  <p class="date">Last updated 16 December 2026</p>
+  <p class="lede">Hundo is a small, independent project. It needs your public Steam data to coach you, and it keeps as little else as it can. No ads, no tracking cookies, and nothing is sold.</p>
+
+  <h2>What Hundo stores</h2>
+  <ul>
+    <li><b>Your public Steam data.</b> Your SteamID, profile name and avatar, plus your games, playtime and achievements. This is the same information anyone can see on your public Steam profile. The copy of your library is deleted when it hasn't been refreshed for 30 days, and rebuilt the next time you visit.</li>
+    <li><b>Questions you type.</b> Saved with your SteamID so bad answers can be found and fixed. They are deleted automatically after 12 months. Questions asked on the demo aren't linked to anyone.</li>
+    <li><b>Memory</b> (only if you sign in through Steam). A short summary of what you're working on, so Hundo remembers between visits. You can clear it at any time inside the app.</li>
+    <li><b>Feedback.</b> What you write in the feedback form and your answer to the pricing question. Your <b>email is optional</b> and used only to tell you about founder pricing.</li>
+    <li><b>Short-lived technical data.</b> Your IP address is used only to stop abuse (rate limits) and is kept at most a day. Recent answers are cached for a few hours so repeat questions are instant.</li>
+  </ul>
+
+  <h2>Signing in through Steam</h2>
+  <p>Steam tells Hundo your SteamID, and that's all. Hundo never sees your Steam password or email, and can't change anything on your account. Your browser keeps a sign-in token for 30 days, plus a few display settings (like which tab you were on). There are no cookies.</p>
+
+  <h2>Who handles the data</h2>
+  <p>Hundo uses these services to run:</p>
+  <ul>
+    <li><b>Steam</b> (Valve): where your library data comes from.</li>
+    <li><b>DeepSeek</b>: the AI that answers questions. It receives your question and the parts of your library needed to answer it.</li>
+    <li><b>Tavily</b>: web search for achievement guides. It receives game and achievement names, not who you are.</li>
+    <li><b>Supabase</b> (database and file storage), <b>Upstash</b> (cache), <b>OVH</b> (server), <b>Cloudflare</b> (network and email), <b>Vercel</b> (website hosting and cookie-free visit counts) and <b>Google Fonts</b> (typefaces).</li>
+  </ul>
+
+  <h2>Deleting your data</h2>
+  <div class="box">
+    <p style="margin:0">Email <a href="mailto:privacy@hundoai.app">privacy@hundoai.app</a> with your Steam profile link and say what you'd like removed. Everything linked to your SteamID (library copy, questions, memory, feedback) is deleted within 30 days. If you signed in, you can clear your memory yourself right away from inside the app.</p>
+  </div>
+
+  <h2>Changes</h2>
+  <p>If this page changes, the date at the top changes with it.</p>
+
+  <footer>Hundo · not associated with Valve Corp. Steam and the Steam logo are trademarks of Valve Corporation.</footer>
+</main>
+</body>
+</html>

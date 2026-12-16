@@ -477,6 +477,11 @@ check("client ip (tunnel): no CF header → the socket peer, never X-Forwarded-F
       m._client_ip(_req({"X-Forwarded-For": "6.6.6.6"})) == "172.18.0.3")
 m.CLIENT_IP_HEADER = _saved_hdr
 
+# 24.10: the daily job deletes query_log rows older than 12 months (privacy page promise).
+from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+_age = _dt.now(_tz.utc) - _dt.fromisoformat(m._query_log_cutoff())
+check("privacy: query_log prune cutoff is 365 days back", abs(_age - _td(days=365)) < _td(minutes=1), _age)
+
 # 24.9 feedback form: validation, what's stored, what reaches Discord, the limit.
 _posts = []
 class _Ok: ok = True
