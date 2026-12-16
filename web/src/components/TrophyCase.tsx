@@ -6,6 +6,7 @@ import AchievementCard from "./AchievementCard";
 import CuratorDrawer from "./CuratorDrawer";
 import RoadmapView from "./RoadmapView";
 import PlanHome from "./PlanHome";
+import Feedback from "./Feedback";
 
 type FilterKey = "all" | "ultra" | "rare" | "uncommon" | "common";
 type ShowKey = "all" | "unlocked" | "locked";
@@ -214,6 +215,7 @@ export default function TrophyCase({ session, onSignOut, initialQuestion }: { se
               )}
             </span>
           )}
+          <Feedback page={view} steamId={session.steam_id} style={{ background: "transparent", color: C.gold, border: `1px solid ${C.edge}`, borderRadius: 9, padding: "7px 12px", cursor: "pointer", fontSize: 12.5, fontFamily: FONT_HEAD }} />
           <button onClick={onSignOut} style={{ background: "transparent", color: C.inkDim, border: `1px solid ${C.edge}`, borderRadius: 9, padding: "7px 12px", cursor: "pointer", fontSize: 12.5, fontFamily: FONT_HEAD }}>{session.steam_id === DEMO_PROFILE ? "Exit demo" : "Sign out"}</button>
           <div style={{ textAlign: "right", minWidth: 0 }}>
             <div style={{ fontFamily: FONT_HEAD, fontSize: 15, fontWeight: 600 }}>{p.name}</div>

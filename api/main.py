@@ -32,7 +32,7 @@ from config import (
     SNAPSHOT_TTL_DAYS, PUBLIC_API_URL, FRONTEND_URL, ANSWER_CACHE_TTL_SECONDS,
     SNAPSHOT_WAIT_MAX, AUTH_SECRET, AUTH_TOKEN_TTL_DAYS, CLIENT_IP_HEADER,
     DEMO_STEAM_ID, DEMO_ALIAS, DEMO_DISPLAY_NAME, DEMO_ASK_PER_DAY,
-    LLM_DAILY_BUDGET_USD, LLM_PRICE_PER_M,
+    LLM_DAILY_BUDGET_USD, LLM_PRICE_PER_M, FUNNEL_WEBHOOK_URL,
 )
 from agent import run, run_stream, make_chart, distill_memory, fast_answer, howto_identity
 from data_layer import steam_client
@@ -174,6 +174,7 @@ _RATE_RULES = {
     "/popular": ("popular", [("min", 60, RATE_LIMIT_READ_PER_MIN)]),
     "/memory": ("memory", [("min", 60, RATE_LIMIT_READ_PER_MIN)]),
     "/demo/plan": ("demo_plan", [("min", 60, RATE_LIMIT_READ_PER_MIN)]),
+    "/feedback": ("feedback", [("min", 60, 3), ("day", 86400, 10)]),
 }
 
 
@@ -463,6 +464,63 @@ def _check_question(req: AskReq) -> None:
 
 
 _MAX_CHART_RESULT_BYTES = 64_000   # a real /ask echo is a few KB
+
+
+
+# ── 24.9 feedback form + soft waitlist ───────────────────────────────────────
+class FeedbackReq(BaseModel):
+    message: str = ""
+    would_pay: Optional[str] = None    # yes | maybe | no
+    email: Optional[str] = None
+    steam_id: Optional[str] = None     # what the browser is showing — context only, unverified
+    page: Optional[str] = None         # landing | plan | case
+
+
+_FEEDBACK_MAX = 1000
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_PAY = {"yes", "maybe", "no"}
+_PAGES = {"landing", "plan", "case"}
+
+
+def _feedback_ping(row: dict) -> bool:
+    """Discord ping for a submission. The email itself never goes to Discord, and
+    no @mention in the text can ping anyone (allowed_mentions)."""
+    if not FUNNEL_WEBHOOK_URL:
+        return False
+    who = row["steam_id"] or "no profile"
+    text = (f"💬 **Feedback** ({row['page'] or '?'} · {who}) · would pay: {row['would_pay'] or '—'}"
+            f" · email: {'yes' if row['email'] else 'no'}\n>>> {row['message']}")
+    try:
+        r = requests.post(FUNNEL_WEBHOOK_URL, timeout=6,
+                          json={"content": text[:1990], "allowed_mentions": {"parse": []}})
+        return r.ok
+    except requests.RequestException:
+        return False
+
+
+@app.post("/feedback")
+def feedback(req: FeedbackReq):
+    msg = req.message.strip()
+    if not msg:
+        raise HTTPException(status_code=400, detail="Please write a few words first.")
+    if len(msg) > _FEEDBACK_MAX:
+        raise HTTPException(status_code=400, detail=f"Please keep it under {_FEEDBACK_MAX} characters.")
+    email = (req.email or "").strip()
+    if email and (len(email) > 254 or not _EMAIL_RE.match(email)):
+        raise HTTPException(status_code=400, detail="That email doesn't look right — fix it or leave it empty.")
+    sid = (req.steam_id or "").strip()
+    row = {
+        "message": msg,
+        "would_pay": req.would_pay if req.would_pay in _PAY else None,
+        "email": email or None,
+        "steam_id": sid if sid == DEMO_ALIAS or re.fullmatch(r"\d{17}", sid) else None,
+        "page": req.page if req.page in _PAGES else None,
+    }
+    saved = db.save_feedback(row) in (200, 201)
+    pinged = _feedback_ping(row)
+    if not (saved or pinged):
+        raise HTTPException(status_code=503, detail="Couldn't send that just now — please try again in a minute.")
+    return {"ok": True}
 
 
 class RefreshReq(BaseModel):

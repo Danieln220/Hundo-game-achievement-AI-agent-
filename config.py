@@ -113,6 +113,8 @@ LLM_DAILY_BUDGET_USD = float(os.environ.get("LLM_DAILY_BUDGET_USD", "1.5"))
 # PEAK rates (api-docs.deepseek.com, 2026-12-15) for EVERY token, so the estimate
 # runs high (Flash is ~3x cheaper, off-peak half). Re-check when DeepSeek reprices.
 LLM_PRICE_PER_M = (1.32, 0.044, 3.96)
+# Discord webhook: daily funnel report (eval/funnel.py) + a ping per /feedback. Empty = off.
+FUNNEL_WEBHOOK_URL = os.environ.get("FUNNEL_WEBHOOK_URL", "").strip()
 
 # Secret that signs the identity token issued after a verified Steam OpenID
 # sign-in (23.4b). Falls back to a key we already have so no new env var is

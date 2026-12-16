@@ -726,3 +726,31 @@ html { scroll-behavior: smooth; }
   .landing *, .landing *::after { animation: none !important; transition: none !important; }
   html { scroll-behavior: auto; }
 }
+
+/* 24.9 feedback dialog (native <dialog>) */
+.fb-link { background: transparent; border: none; padding: 0; color: var(--gold); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.fb { width: min(460px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 0; border-radius: 14px;
+  border: 1px solid var(--edge); background: linear-gradient(180deg, var(--case), #0e111a); color: var(--ink);
+  font-family: "Inter", system-ui, -apple-system, sans-serif; font-size: 14px; text-align: left; }
+.fb::backdrop { background: rgba(5, 6, 10, .72); }
+.fb-body { display: grid; gap: 8px; padding: 20px; }
+.fb-title { margin: 0 0 4px; font-family: "Chakra Petch", sans-serif; font-size: 19px; font-weight: 700; }
+.fb-label { font-size: 13.5px; color: var(--ink); line-height: 1.45; margin-top: 6px; }
+.fb-opt { color: var(--ink-faint); font-size: 12px; }
+.fb-input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--edge);
+  background: var(--case-2); color: var(--ink); font: inherit; font-size: 16px; resize: vertical; }
+.fb-input:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+.fb-pay { border: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.fb-pay legend { padding: 0; margin-bottom: 6px; }
+.fb-pay label { display: flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--edge); font-size: 13.5px; color: var(--ink-dim); }
+.fb-pay label.on { border-color: var(--gold); color: var(--gold); background: rgba(232,179,57,.08); }
+.fb-pay label:has(input:focus-visible) { outline: 2px solid var(--gold); outline-offset: 1px; }
+.fb-pay input { position: absolute; opacity: 0; pointer-events: none; }
+.fb-note { margin: 0; font-size: 12px; color: var(--ink-faint); }
+.fb-err { margin: 0; font-size: 13px; color: #ef6a6a; }
+.fb-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 8px; }
+.fb-cancel, .fb-send { padding: 10px 18px; border-radius: 9px; cursor: pointer; font-family: "Chakra Petch", sans-serif; font-weight: 700; font-size: 14px; }
+.fb-cancel { background: transparent; color: var(--ink-dim); border: 1px solid var(--edge); }
+.fb-send { background: linear-gradient(180deg, var(--gold), #c9991f); color: #1a1303; border: none; }
+.fb-send:disabled { opacity: .5; cursor: default; }

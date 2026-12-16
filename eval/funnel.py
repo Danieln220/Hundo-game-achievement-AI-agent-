@@ -45,7 +45,8 @@ def summarize(rows: list[dict], me: str, price: tuple, budget: float) -> dict:
             "cap_days": sorted(d for d, v in per_day.items() if budget > 0 and v >= budget)}
 
 
-def render(s: dict, hours: int, budget: float, balance: float | None) -> str:
+def render(s: dict, hours: int, budget: float, balance: float | None,
+           fb: tuple[int, int] | None = None) -> str:
     c = s["c"]
     lines = [
         f"📊 **Hundo · last {hours} h**",
@@ -57,6 +58,8 @@ def render(s: dict, hours: int, budget: float, balance: float | None) -> str:
         + (f"${balance:.2f}" if balance is not None else "unavailable"),
         f"You: {c['mine']} questions (not counted above) · Visits: Vercel → Analytics",
     ]
+    if fb is not None:   # (new in the window, waitlist emails all time) — 19.1 trigger ≈ 25 emails
+        lines.insert(3, f"Feedback: {fb[0]} new · waitlist emails: {fb[1]} total")
     if balance is not None and balance < LOW_BALANCE_USD:
         lines.append(f"⚠️ DeepSeek balance is low (${balance:.2f}) — top up at platform.deepseek.com, "
                      "or every AI question fails at $0.")
@@ -80,6 +83,20 @@ def _rows(since_iso: str) -> list[dict]:
         out += batch
         if len(batch) < page:
             return out
+
+
+def _feedback(since_iso: str) -> tuple[int, int] | None:
+    """(submissions since, emails all time). None if the table isn't there yet."""
+    import requests
+    from config import SUPABASE_URL, SUPABASE_SERVICE_KEY
+    try:
+        r = requests.get(f"{SUPABASE_URL}/rest/v1/feedback", timeout=20, params={"select": "email,created_at"},
+                         headers={"apikey": SUPABASE_SERVICE_KEY, "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"})
+        r.raise_for_status()
+        rows = r.json()   # ponytail: fetches every row; fine below ~1000 (PostgREST's cap) — count server-side then
+    except Exception:
+        return None
+    return (sum((x.get("created_at") or "") >= since_iso for x in rows), len({x["email"] for x in rows if x.get("email")}))
 
 
 def _balance() -> float | None:
@@ -113,6 +130,8 @@ def _selftest() -> None:
     text = render(s, 24, 1.5, 2.0)
     assert "2 demo opens" in text and "low" in text and "cap was reached on 2026-12-15" in text, text
     assert "low" not in render(s, 24, 1.5, 9.0)
+    assert "Feedback: 2 new · waitlist emails: 5 total" in render(s, 24, 1.5, 9.0, (2, 5))
+    assert "Feedback" not in render(s, 24, 1.5, 9.0)
     print("selftest ok")
 
 
@@ -127,7 +146,7 @@ def main() -> None:
     from config import STEAM_ID, LLM_DAILY_BUDGET_USD, LLM_PRICE_PER_M
     since = (datetime.now(timezone.utc) - timedelta(hours=a.hours)).strftime("%Y-%m-%dT%H:%M:%S")
     text = render(summarize(_rows(since), STEAM_ID, LLM_PRICE_PER_M, LLM_DAILY_BUDGET_USD),
-                  a.hours, LLM_DAILY_BUDGET_USD, _balance())
+                  a.hours, LLM_DAILY_BUDGET_USD, _balance(), _feedback(since))
     print(text)
     if a.post:
         import requests

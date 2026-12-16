@@ -201,6 +201,12 @@ export interface DemoPlan {
 }
 export const demoPlan = () => get<DemoPlan>("/demo/plan");
 
+// 24.9: feedback form + soft waitlist.
+export type FeedbackPage = "landing" | "plan" | "case";
+export const sendFeedback = (f: { message: string; would_pay: string | null; email: string | null;
+                                  steam_id: string | null; page: FeedbackPage }) =>
+  post<{ ok: boolean }>("/feedback", f);
+
 export const getPopular = (steamId: string) =>
   get<{ games: { appid: number; name: string }[] }>(`/popular?steam_id=${encodeURIComponent(steamId)}`);
 

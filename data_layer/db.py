@@ -66,6 +66,18 @@ create table if not exists user_memory (
   memory     text,                                  -- evolving per-user summary (~8 bullets)
   updated_at timestamptz not null default now()
 );
+-- 24.9: feedback form + soft waitlist. steam_id is what the browser reported
+-- (context only, unverified) — no FK, so feedback from the landing page or an
+-- unknown id is never lost.
+create table if not exists feedback (
+  id         bigserial primary key,
+  steam_id   text,
+  page       text,
+  message    text not null,
+  would_pay  text,
+  email      text,
+  created_at timestamptz not null default now()
+);
 
 -- Lock the tables down. Supabase auto-exposes public-schema tables over its REST
 -- API (reachable with the public anon key); RLS ON + NO policies = default-deny
@@ -74,6 +86,7 @@ alter table steam_user  enable row level security;
 alter table snapshot    enable row level security;
 alter table query_log   enable row level security;
 alter table user_memory enable row level security;
+alter table feedback    enable row level security;
 """
 
 
@@ -198,6 +211,11 @@ def log_query(steam_id: str | None, question: str, route: str | None,
     status = _post("query_log", {**row, **token_cols})
     if token_cols and status == 400:
         _post("query_log", row)  # un-migrated table → keep the lean row at least
+
+
+def save_feedback(row: dict) -> int | None:
+    """24.9: one feedback form submission. Returns the HTTP status (201 = saved)."""
+    return _post("feedback", row)
 
 
 def get_memory(steam_id: str) -> str:

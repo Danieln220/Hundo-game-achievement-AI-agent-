@@ -3,6 +3,7 @@ import ProfileGate, { type GateAction, type GateRequest } from "./ProfileGate";
 import { DEMO_PROFILE, demoPlan, health, steamLoginUrl, withWake, type DemoPlan } from "../api";
 import { tierOf, pctLabel } from "../tcTheme";
 import type { SessionResult } from "../types";
+import Feedback from "./Feedback";
 
 // The first screen for someone who has never used Hundo. The thesis is the
 // coach, not the collection: the hero object is the agent's PLAN for a game,
@@ -462,7 +463,7 @@ export default function Landing({ onLoaded }: { onLoaded: (s: SessionResult, que
           </div>
         </div>
         <footer className="landing-foot">
-          <span>Hundo · not associated with Valve Corp.</span>
+          <span>Hundo · not associated with Valve Corp. · <Feedback page="landing" className="fb-link" /></span>
           <span>Steam only for now · nothing to install · your game details must be set to Public</span>
         </footer>
       </section>

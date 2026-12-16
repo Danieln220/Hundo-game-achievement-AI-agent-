@@ -25,6 +25,8 @@ c = TestClient(m.app)
 # session rows) are CAPTURED here, never sent to the real table.
 _logged = []
 m.db.log_query = lambda *a, **kw: _logged.append(a)
+_feedback, _fb_status = [], [201]       # 24.9: feedback rows captured too, never saved
+m.db.save_feedback = lambda row: (_feedback.append(row), _fb_status[0])[1]
 fails = 0
 def check(name, cond, extra=""):
     global fails
@@ -474,6 +476,39 @@ check("client ip (tunnel): CF-Connecting-IP wins over a forged X-Forwarded-For",
 check("client ip (tunnel): no CF header → the socket peer, never X-Forwarded-For",
       m._client_ip(_req({"X-Forwarded-For": "6.6.6.6"})) == "172.18.0.3")
 m.CLIENT_IP_HEADER = _saved_hdr
+
+# 24.9 feedback form: validation, what's stored, what reaches Discord, the limit.
+_posts = []
+class _Ok: ok = True
+_sv_post, _sv_hook = m.requests.post, m.FUNNEL_WEBHOOK_URL
+m.requests.post = lambda url, **kw: (_posts.append(kw["json"]), _Ok())[1]
+m.FUNNEL_WEBHOOK_URL = "https://discord.invalid/hook"
+def _fb(body, addr=None): return c.post("/feedback", json=body, headers={"X-Forwarded-For": addr or ip()})
+r = _fb({"message": "   "})
+check("feedback: empty message → 400 string detail", r.status_code == 400 and isinstance(r.json()["detail"], str), r.status_code)
+check("feedback: over 1000 chars → 400", _fb({"message": "x" * 1001}).status_code == 400)
+check("feedback: bad email → 400", _fb({"message": "hi", "email": "not-an-email"}).status_code == 400)
+check("feedback: nothing saved or posted for rejected input", not _feedback and not _posts, (_feedback, _posts))
+r = _fb({"message": " Roadmap was great @everyone ", "would_pay": "maybe", "email": "a@b.co",
+         "steam_id": "demo", "page": "plan"})
+check("feedback: valid → 200 and saved as given",
+      r.status_code == 200 and _feedback[-1] == {"message": "Roadmap was great @everyone", "would_pay": "maybe",
+                                                 "email": "a@b.co", "steam_id": "demo", "page": "plan"}, _feedback)
+check("feedback: Discord gets the text but NEVER the email, and can't @mention",
+      "Roadmap was great" in _posts[-1]["content"] and "a@b.co" not in _posts[-1]["content"]
+      and "email: yes" in _posts[-1]["content"] and _posts[-1]["allowed_mentions"] == {"parse": []}, _posts)
+_fb({"message": "x", "would_pay": "lots", "steam_id": "../etc", "page": "<script>"})
+check("feedback: unknown would_pay / steam_id / page are dropped, not stored",
+      (_feedback[-1]["would_pay"], _feedback[-1]["steam_id"], _feedback[-1]["page"]) == (None, None, None), _feedback[-1])
+_fb_status[0] = 500
+check("feedback: DB down but Discord OK → still 200", _fb({"message": "x"}).status_code == 200)
+m.FUNNEL_WEBHOOK_URL = ""
+check("feedback: DB down AND no Discord → 503 (never a silent loss)", _fb({"message": "x"}).status_code == 503)
+_fb_status[0] = 201
+a = ip()
+codes = [_fb({"message": f"spam {i}"}, a).status_code for i in range(4)]
+check("feedback: 4th in a minute from one IP → 429", codes == [200, 200, 200, 429], codes)
+m.requests.post, m.FUNNEL_WEBHOOK_URL = _sv_post, _sv_hook
 
 print(f"\n{'ALL PASSED' if not fails else f'{fails} FAILED'}")
 sys.exit(1 if fails else 0)
