@@ -21,6 +21,10 @@ def ip() -> str:
     return f"10.{int(_RUN[:2], 16)}.{_N[0] // 250 + int(_RUN[2:], 16) % 5}.{_N[0] % 250 + 1}"
 
 c = TestClient(m.app)
+# This suite runs with the DB on: query_log writes (incl. 24.5's background
+# session rows) are CAPTURED here, never sent to the real table.
+_logged = []
+m.db.log_query = lambda *a, **kw: _logged.append(a)
 fails = 0
 def check(name, cond, extra=""):
     global fails
@@ -291,6 +295,24 @@ m.steam_client.get_owned_games = lambda s: {"response": {"game_count": 1, "games
 r = c.post("/session", json={"profile": "somebody"}, headers={"X-Forwarded-For": ip()})
 check("private: retry after going public starts the build (old failure not replayed)",
       r.status_code == 200 and r.json().get("status") == "building" and len(_submitted) == 1, (r.status_code, r.text[:80]))
+
+# 24.5 funnel: every profile load logs its outcome (background thread → wait a moment)
+time.sleep(0.3)
+_routes = [(a[0], a[2]) for a in _logged if str(a[2]).startswith("session:")]
+check("funnel: private + new build both logged as session rows",
+      (QID2, "session:private") in _routes and (QID2, "session:building") in _routes, _routes)
+def _nf(p): raise m.SteamResolveError("No Steam account found for that profile")
+m.resolve_steam_id = _nf
+_logged.clear()
+r = c.post("/session", json={"profile": "nobody-here"}, headers={"X-Forwarded-For": ip()})
+time.sleep(0.3)
+check("funnel: unknown profile → 404 + session:not_found (what was typed is NOT stored)",
+      r.status_code == 404 and [(a[0], a[1], a[2]) for a in _logged] == [(None, "", "session:not_found")], _logged)
+_logged.clear()
+m._log_ask("76561190000000031", True, "q?", "fastpath:x", 5)
+m._log_ask("76561190000000031", False, "q?", "fastpath:x", 5)
+check("funnel: demo questions log as 'demo', own questions as the real id",
+      [a[0] for a in _logged] == ["demo", "76561190000000031"], _logged)
 
 (m.has_snapshot, m.ensure_snapshot, m.resolve_steam_id, m.is_private_owned_payload, m._record_snapshot_meta,
  m._sweep_charts, m._sweep_snapshots, m._BUILD_POOL, m.db.get_snapshot, m.db.upsert_snapshot,

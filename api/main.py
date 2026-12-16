@@ -398,6 +398,22 @@ _DEMO_LIMIT_MSG = ("The demo has answered its questions for today — sign in th
                    "to ask about your own library (no limit).")
 
 
+def _log_ask(sid: str, demo: bool, *args, **kw) -> None:
+    """query_log row for a question. The demo logs as "demo": its real id is a
+    real person's profile, so their own questions and strangers' demo questions
+    used to be indistinguishable (24.5)."""
+    db.log_query(DEMO_ALIAS if demo else sid, *args, **kw)
+
+
+def _log_session(outcome: str, steam_id: str | None, t0: float) -> None:
+    """24.5 funnel: one query_log row per profile load, route `session:<outcome>`
+    (demo | ready | building | private | not_found). In the background — the
+    first impression shouldn't wait on Supabase. Never stores what was typed."""
+    ms = int((time.perf_counter() - t0) * 1000)
+    threading.Thread(target=db.log_query, args=(steam_id, "", f"session:{outcome}", ms),
+                     daemon=True).start()
+
+
 def _spend_key() -> str:
     return "llm:spend:" + time.strftime("%Y-%m-%d", time.gmtime())   # micro-USD, per UTC day
 
@@ -720,6 +736,7 @@ def session(req: SessionReq):
     # a stranger's public profile, un-anonymized (code review 2026-09-24).
     if req.profile == DEMO_ALIAS and not DEMO_STEAM_ID:
         raise HTTPException(status_code=404, detail=DEMO_OFF_MSG)
+    t0 = time.perf_counter()
     _sweep_charts()      # opportunistic cleanup so long-running servers stay bounded
     _sweep_snapshots()   # GC snapshots not rebuilt in SNAPSHOT_TTL_DAYS (DB-driven)
     demo = is_demo(req.profile)
@@ -729,6 +746,7 @@ def session(req: SessionReq):
         try:
             steam_id = resolve_steam_id(req.profile)
         except SteamResolveError as e:
+            _log_session("not_found", None, t0)
             raise HTTPException(status_code=404, detail=str(e))
         _sid(steam_id)   # resolver output reaches paths/keys — never trust it blindly
 
@@ -739,6 +757,7 @@ def session(req: SessionReq):
         # Stale snapshot → serve it NOW and refresh behind the scenes (23.3b).
         if summ.get("stale"):
             summ["refreshing"] = _refresh_in_background(steam_id)
+        _log_session("demo" if demo else "ready", DEMO_ALIAS if demo else steam_id, t0)
         return {"status": "ready", **_anonymize(summ, req.profile)}
 
     # Not built yet → record identity, then check privacy UP-FRONT with one Steam
@@ -753,6 +772,7 @@ def session(req: SessionReq):
         owned = None
     if owned is not None and is_private_owned_payload(owned):
         db.upsert_snapshot(steam_id, status="failed", error=PRIVATE_PROFILE_MSG)
+        _log_session("private", steam_id, t0)
         raise HTTPException(status_code=403, detail=PRIVATE_PROFILE_MSG)
 
     # Launch the background build and tell the client to poll. It starts QUEUED
@@ -763,6 +783,7 @@ def session(req: SessionReq):
     cache.set(_status_key(steam_id), _queued_status(), _STATUS_TTL)
     cache.set(_progress_key(steam_id), "0/0", _STATUS_TTL)
     _BUILD_POOL.submit(_run_build, steam_id, owned)
+    _log_session("building", DEMO_ALIAS if demo else steam_id, t0)
     return {"status": "building", "steam_id": DEMO_ALIAS if demo else steam_id}
 
 
@@ -998,7 +1019,7 @@ def ask(req: AskReq, request: Request):
     # snapshot — no LLM, no memory read/update (nothing durable to distill).
     fast = fast_answer(req.question, sid)
     if fast:
-        db.log_query(sid, req.question, fast.get("route"),
+        _log_ask(sid, demo, req.question, fast.get("route"),
                      int((time.perf_counter() - t0) * 1000))
         return _serialize(fast, demo)
     # Memory is read/written ONLY for a caller that proved this identity via Steam
@@ -1009,7 +1030,7 @@ def ask(req: AskReq, request: Request):
     ckey = _answer_cache_key(req, mem, sid)
     hit = _answer_cache_get(ckey, req.question, sid, demo)
     if hit:
-        db.log_query(sid, req.question, f"cached:{hit.get('route') or ''}",
+        _log_ask(sid, demo, req.question, f"cached:{hit.get('route') or ''}",
                      int((time.perf_counter() - t0) * 1000))
         # No distill on a cache hit: the exchange is a repeat, so there is nothing
         # new to remember — and rewriting memory here would invalidate the very
@@ -1027,7 +1048,7 @@ def ask(req: AskReq, request: Request):
         memory=mem,
     )
     _record_spend(result.get("llm_usage"))
-    db.log_query(sid, req.question, result.get("route"),
+    _log_ask(sid, demo, req.question, result.get("route"),
                  int((time.perf_counter() - t0) * 1000), usage=result.get("llm_usage"))
     if mem_ok:
         _update_memory_bg(sid, req.question, result.get("answer"), mem)
@@ -1052,7 +1073,7 @@ def ask_stream(req: AskReq, request: Request):
         # Deterministic fast-path (19.3): instant single result event, no LLM.
         fast = fast_answer(req.question, sid)
         if fast:
-            db.log_query(sid, req.question, fast.get("route"),
+            _log_ask(sid, demo, req.question, fast.get("route"),
                          int((time.perf_counter() - t0) * 1000))
             yield _sse("result", _serialize(fast, demo))
             return
@@ -1062,7 +1083,7 @@ def ask_stream(req: AskReq, request: Request):
         ckey = _answer_cache_key(req, mem, sid)
         hit = _answer_cache_get(ckey, req.question, sid, demo)
         if hit:
-            db.log_query(sid, req.question, f"cached:{hit.get('route') or ''}",
+            _log_ask(sid, demo, req.question, f"cached:{hit.get('route') or ''}",
                          int((time.perf_counter() - t0) * 1000))
             # No distill on a cache hit (23.6g) — see /ask.
             yield _sse("result", hit)
@@ -1086,7 +1107,7 @@ def ask_stream(req: AskReq, request: Request):
                 yield _sse("token", {"text": payload})
             else:
                 _record_spend(payload.get("llm_usage"))
-                db.log_query(sid, req.question, payload.get("route"),
+                _log_ask(sid, demo, req.question, payload.get("route"),
                              int((time.perf_counter() - t0) * 1000),
                              usage=payload.get("llm_usage"))
                 if mem_ok:
@@ -1169,6 +1190,10 @@ def _keepalive_loop():
     while True:
         try:
             db.get_snapshot(DEMO_STEAM_ID or "0")
+            # 24.5: query_log.steam_id must reference a steam_user row; demo rows
+            # log as "demo", so that row has to exist (idempotent upsert).
+            if DEMO_STEAM_ID:
+                db.upsert_user(DEMO_ALIAS, persona=DEMO_DISPLAY_NAME)
         except Exception as exc:
             print(f"[keepalive] supabase read failed: {exc}")
         time.sleep(86400)
