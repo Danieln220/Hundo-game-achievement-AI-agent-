@@ -216,6 +216,11 @@ _FINALIZE_SYSTEM = """You are a helpful assistant summarizing Steam achievement 
 Given the question and the computed result, write a clear, concise natural-language answer.
 Be specific — include the actual numbers, game names, and percentages from the result.
 Keep it to 2-3 sentences max. Do not mention code or DataFrames.
+The code that produced the result is given so you know what each number MEANS: describe every
+number exactly as the code computed it — a mean of per-game rates is an average PER GAME (not
+"overall"), a group's median is not the split point, a column name is not a label to reinterpret.
+Write it in PLAIN words for a gamer: never a column/variable name (rarity_pct, achieved, True/False),
+and fractions as percentages (0.2724 → 27.2%).
 If an INTERPRETATION note is given, briefly note how you read the question (e.g. "Assuming you mean
 games you haven't finished yet, ...")."""
 
@@ -236,7 +241,7 @@ genre, price or session data — a sensible proxy (e.g. latest unlock time for "
 reasonable reading of vague wording is OK, never a reason to RETRY."""
 
 _INSIGHT_SYSTEM = """You are a helpful Steam achievement coach. Given the user's question and the
-answer they just received, add ONE short, genuinely useful follow-up suggestion or observation
+computed result they are being shown, add ONE short, genuinely useful follow-up suggestion or observation
 (max 1 sentence). It must be relevant and specific. If nothing useful comes to mind, reply exactly
 with NONE."""
 
@@ -1710,6 +1715,7 @@ def finalize_node(state: AgentState, frames: dict[str, pd.DataFrame]) -> AgentSt
         f"{_memory_line(state)}"
         f"Question: {state['question']}\n\n"
         f"{interp_line}"
+        f"Code that produced it:\n{state.get('last_code', '')}\n\n"
         f"Computed result:\n{state['last_result']}\n\n"
         "Write a clear, concise natural-language answer."
     )
@@ -1719,14 +1725,25 @@ def finalize_node(state: AgentState, frames: dict[str, pd.DataFrame]) -> AgentSt
     # doesn't inherit contextvars, so the usage collector rides along explicitly.
     sink = state.get("_token_sink")
     usage = current_usage()
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    # Proactive insight (UI on, eval off) reads the RESULT, not the answer, so it runs
+    # beside finalize + verify instead of after them (24.14: −2–4 s per answer).
+    with ThreadPoolExecutor(max_workers=3) as pool:
         fin_fut = pool.submit(
             call_with_usage, usage, call_llm, finalize_prompt, DEEPSEEK_MODEL_FLASH,
             _FINALIZE_SYSTEM, sink
         )
         ver_fut = pool.submit(call_with_usage, usage, _run_verify, state)
+        ins_fut = pool.submit(
+            call_with_usage, usage, call_llm,
+            f"Question: {state['question']}\nResult: {state['last_result']}",
+            DEEPSEEK_MODEL_FLASH, _INSIGHT_SYSTEM, None, 1024,
+        ) if state.get("with_insight") else None
         answer = fin_fut.result()
         verify_reason = ver_fut.result()
+        try:
+            raw_insight = ins_fut.result() if ins_fut else ""
+        except Exception:
+            raw_insight = ""  # optional extra — never lose a good answer over it
 
     # Reviewer rejected the result and we still have budget → retry (discard answer).
     if verify_reason and state.get("retries", 0) < MAX_RETRIES:
@@ -1734,17 +1751,7 @@ def finalize_node(state: AgentState, frames: dict[str, pd.DataFrame]) -> AgentSt
 
     chart_pending = bool(_CHART_YES_PATTERNS.search(state.get("question", "")))
 
-    # Proactive insight — gated (UI on, eval off) to keep the eval fast/deterministic.
-    insight = None
-    if state.get("with_insight"):
-        raw = call_llm(
-            f"Question: {state['question']}\nAnswer: {answer}",
-            model=DEEPSEEK_MODEL_FLASH,
-            system=_INSIGHT_SYSTEM,
-            max_tokens=1024,
-        )
-        if raw and raw.strip().upper() != "NONE":
-            insight = raw.strip()
+    insight = raw_insight.strip() if raw_insight and raw_insight.strip().upper() != "NONE" else None
 
     return {"answer": answer, "insight": insight, "chart_pending": chart_pending, "done": True}
 
