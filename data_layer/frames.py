@@ -30,6 +30,7 @@ one implementation:
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -97,8 +98,16 @@ def _typed(rows, dtypes: dict[str, str]) -> pd.DataFrame:
         return df
 
 
+def plain_title(name: str) -> str:
+    """A title without the " [appid]" that tells duplicate titles apart (for web search)."""
+    return re.sub(r" \[\d+\]", "", str(name))
+
+
 def _games_frame(games_list: list[dict]) -> pd.DataFrame:
-    return _typed(
+    """Titles are made unique: some libraries own two games with the SAME name (an
+    original + its re-release: GTA III, Civ IV) and the AI picked one at random. The
+    most-played copy keeps the plain title; the others get " [appid]" (24.12)."""
+    df = _typed(
         [
             {
                 "appid":    g["appid"],
@@ -109,6 +118,12 @@ def _games_frame(games_list: list[dict]) -> pd.DataFrame:
         ],
         GAMES_DTYPES,
     )
+    dup = df["name"].duplicated(keep=False)
+    if dup.any():
+        by_play = df[dup].sort_values("playtime", ascending=False, kind="stable")
+        later = by_play.index[by_play["name"].duplicated()]
+        df.loc[later, "name"] = df.loc[later, "name"] + " [" + df.loc[later, "appid"].astype(str) + "]"
+    return df
 
 
 def _open_mapped(path: Path) -> pa.Table:

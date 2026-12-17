@@ -88,8 +88,10 @@ def compare(sid: str, label: str):
     s = L.read_summary(snap)
     check(f"[{label}] ensure_library sees the files as fresh (no rebuild)", L.ensure_library(sid) == snap.resolve())
 
-    prof = dict(s["profile"]); ceiling = prof.pop("ceiling", "missing")
+    prof = dict(s["profile"]); ceiling = prof.pop("ceiling", "missing"); over = prof.pop("overCap", "missing")
     check(f"[{label}] profile", prof == lib["profile"] and ceiling is None, (prof, lib["profile"], ceiling))
+    # 24.12: games past the build's game cap are counted so the page can say so
+    check(f"[{label}] profile.overCap = the build's over_cap", over == int(S.snapshot_meta(sid).get("over_cap") or 0), over)
     old_games = [{k: v for k, v in g.items() if k != "achievements"} for g in lib["games"]]
     check(f"[{label}] games (totals, order)", s["games"] == old_games)
     cur = dict(s["curator"]); qc = cur.pop("quickCards")
@@ -170,6 +172,14 @@ def compare(sid: str, label: str):
           "same answers from the precomputed join", not diff, diff[:3])
     check(f"[{label}] audit metrics: precomputed join == own join",
           G._audit_metrics(frames, sid) == G._audit_metrics(frames))
+    # 24.11: the window is anchored on the LAST unlock (keeps the eval deterministic), so it
+    # must not be called "last 30 days" — the audit told a player idle since October that
+    # they had "47 in the last 30 days" and the intro praised a "recent burst".
+    _ew = [(e["name"], e["game"]) for e in G._audit_metrics(frames).get("easy_wins") or []]
+    check(f"[{label}] audit easy wins never repeat a name+game pair", len(_ew) == len(set(_ew)), _ew)
+    mom = G._audit_metrics(frames).get("momentum") or {}
+    check(f"[{label}] audit momentum is labelled relative to the last unlock, not today",
+          not mom or ("unlocks_30d_before_last" in mom and "unlocks_last_30d" not in mom), mom)
 
 
 tmp = Path(tempfile.mkdtemp())

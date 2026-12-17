@@ -160,6 +160,8 @@ export interface LibraryProfile {
   overall: number;
   // Set when the snapshot's achievement ceiling cut the least-played games.
   ceiling?: { games: number; achievements: number } | null;
+  // Games with achievements past the build's game cap (2,000 most-played): never loaded.
+  overCap?: number;
 }
 // /library is a SUMMARY (24.7b): cards come a page at a time from /library/cards.
 export interface LibraryData {

@@ -195,6 +195,21 @@ fr = S.frames_from_dir(d)["achievements"] if err is None else pd.DataFrame()
 check("schema without global % → rows kept with unknown rarity",
       err is None and len(fr[fr["appid"] == 2]) == 1 and fr[fr["appid"] == 2]["rarity_pct"].isna().all())
 
+# 12b. 24.12: a game whose schema has 0 achievements — Steam answers its unlock call with
+# 500. That is "nothing to fetch", not a hole: no retry pass, not recorded as failed.
+class EmptyGame(FakeSteam):
+    def get_schema_for_game(self, appid):
+        out = super().get_schema_for_game(appid)
+        if appid == 2:
+            out["game"]["availableGameStats"]["achievements"] = []
+        return out
+f = EmptyGame(owned=FLAGGED, fail_for={("ach", 2)})
+err, d = run_build(f)
+meta = json.loads((d / "meta.json").read_text()) if err is None else {}
+check("0-achievement game: its failed unlock call isn't retried or recorded",
+      err is None and f.calls["ach"] == f.calls["schema"] and meta.get("failed") == [],
+      (err, dict(f.calls), meta.get("failed")))
+
 # 13. rebuilding a legacy (JSON) snapshot leaves only the new files
 tmp = Path(tempfile.mkdtemp()); (tmp / SID).mkdir()
 for name in ("schemas.json", "achievements.json", "global_pct.json"):
@@ -324,6 +339,48 @@ except Exception as e:
 finally:
     S._child_cmd = real
 check("child: progress lines drive progress_cb (the lock heartbeat)", ok, ticks)
+
+# 24.11: a worker thread's log text can land on the same line as a progress line (print
+# writes text and newline separately) → "@@progress 3 4  [fetch] …" killed real builds.
+ticks = []
+real = with_child("import sys; sys.stdin.read(); print('@@progress 3 4  [fetch] schema 1 failed: x')")
+try:
+    S._build_in_subprocess(SID, progress_cb=lambda d, t: ticks.append((d, t))); ok = ticks == [(3, 4)]
+except Exception as e:
+    ok = False; ticks.append(repr(e))
+finally:
+    S._child_cmd = real
+check("child: a log fragment glued onto a progress line doesn't kill the build", ok, ticks)
+
+class _W:
+    def __init__(self): self.calls = []
+    def write(self, s): self.calls.append(s)
+    def flush(self): pass
+_w, _so = _W(), sys.stdout
+sys.stdout = _w
+try:
+    S._say("@@progress 1 2")
+finally:
+    sys.stdout = _so
+check("child: each line is ONE write (text + newline), so threads can't split it",
+      _w.calls == ["@@progress 1 2\n"], _w.calls)
+
+import io, contextlib  # noqa: E402
+_real_schema = S.steam_client.get_schema_for_game
+def _boom(appid): raise RuntimeError("420 Client Error for url: https://api.steampowered.com/x?key=SECRETKEY123&appid=1")
+S.steam_client.get_schema_for_game = _boom
+_buf = io.StringIO()
+try:
+    with contextlib.redirect_stdout(_buf):
+        S._fetch_one("schema", SID, 999999901)
+finally:
+    S.steam_client.get_schema_for_game = _real_schema
+check("fetch failure log hides the Steam API key", "SECRETKEY123" not in _buf.getvalue() and "key=***" in _buf.getvalue(),
+      _buf.getvalue().strip())
+
+from data_layer import steam_client as _sc  # noqa: E402
+check("Steam 420 ('slow down') is retried with backoff like 429", 420 in _sc._RETRY.status_forcelist,
+      _sc._RETRY.status_forcelist)
 
 real = with_child("import sys, json; sys.stdin.read(); print('@@error ' + json.dumps({'type': 'PrivateProfileError', 'msg': 'private!'})); sys.exit(1)")
 try:

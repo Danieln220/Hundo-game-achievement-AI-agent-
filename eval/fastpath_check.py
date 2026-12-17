@@ -92,10 +92,38 @@ def main() -> None:
     hits("Which three of my games have the most recent achievement unlock?", "recent",
          *recent_games)
     hits("what were my last 5 unlocks?", "recent", last_unlock)
+    # 24.11: "recently" (no number) went to the agent (~28s) and answered "nothing in the
+    # last 30 days" — it should list the last few unlocks instantly.
+    hits("What did I unlock recently?", "recent", last_unlock, "5 most recent")
+    hits("show me my recent achievements", "recent", last_unlock, "5 most recent")
     hits("three rarest achievements", "rarest", rarest_name)
     hits("which game has the most achievements?", "game_most_ach")
     hits("my stalled games?", "stalled")
+    # 24.11: "abandon" (verb) went to the agent: 24-48s and a different definition each run.
+    hits("Which games did I abandon?", "stalled")
     hits("which of my games have no achievements?", "no_ach_games")
+
+    # 24.11: a trivia game has several achievements with the SAME name — easy wins listed
+    # "Super Trivia Champion" four times. A name+game pair appears once.
+    import re as _re
+    _ew = (fast_answer("easy wins") or {}).get("answer", "")
+    _pairs = _re.findall(r"- \*\*(.+?)\*\* \(.*?\) — (.+)", _ew)
+    check("easy wins never repeat the same achievement name in the same game",
+          bool(_pairs) and len(_pairs) == len(set(_pairs)), _pairs)
+
+    # 24.11: "only 0% of players have it" (0.04%) and "100% · 9 to go" (4991/5000).
+    from agent.graph import _pct, _pct_left
+    check("tiny rarities read '<0.1%', never '0%'",
+          [_pct(0.0), _pct(0.04), _pct(0.4), _pct(78.57)] == ["<0.1%", "<0.1%", "0.4%", "78.6%"])
+    check("percent never reads 100% while achievements remain",
+          [_pct_left(99.82, 9), _pct_left(100, 0), _pct_left(50.4, 3)] == ["99%", "100%", "50%"])
+
+    # 24.12: "4991/5000 in 3h ≈ 1919.6/hr, roughly 0h left" — bulk/idle games have no pace.
+    from agent.graph import _pace_line
+    check("pace: under an hour reads 'under an hour', not '0h'",
+          "**under an hour** left" in _pace_line(76, 77, 12) and "0h" not in _pace_line(76, 77, 12))
+    check("pace: bulk/idle unlock rates (>60/hr) get no pace line", _pace_line(4991, 5000, 3) == "")
+    check("pace: a normal pace still shows hours", "roughly **2h** left" in _pace_line(81, 83, 82))
 
     # ── must fall through to the agent ────────────────────────────────────────
     misses("Build me a roadmap to 100% Rocket League")
@@ -104,6 +132,7 @@ def main() -> None:
     misses("give me a full report")
     misses("how do I unlock Friendly in Rocket League?")
     misses("what about Rocket League?")                    # follow-up
+    misses("what games did I play recently?")             # playtime, not unlocks
     misses("when did I unlock it?")                        # pronoun, needs history
     misses("compare me with my friends")
     misses("How many achievements does Assetto Corsa have and how many have I unlocked?")

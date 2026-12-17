@@ -5,6 +5,7 @@ import remarkGfm from "remark-gfm";
 import { askStream, ask } from "../api";
 import type { Achievement, LibGame, RoadmapData } from "../types";
 import { C, tierColor, tierOf, pctLabel, STEAM_HEADER, onImgError } from "../tcTheme";
+import { tickKeys } from "../ticks";
 
 const FONT_HEAD = "'Chakra Petch',sans-serif";
 const FONT_MONO = "'JetBrains Mono',monospace";
@@ -117,7 +118,8 @@ export default function RoadmapView({ steamId, library, initialGame, onClose }: 
   }, [data, hideMP, hideDLC, onlyMissable, easyOnly]);
 
   const allShown = useMemo(() => (data?.phases ?? []).flatMap((p) => p.achievements), [data]);
-  const doneCount = allShown.filter((a) => checked.has(a.name)).length;
+  const tk = useMemo(() => tickKeys(allShown, (a) => a.rarity_pct), [allShown]);
+  const doneCount = allShown.filter((a) => checked.has(tk(a))).length;
 
   // ── Picker (no game chosen yet) ──
   if (!data && !loading && !error) {
@@ -197,11 +199,11 @@ export default function RoadmapView({ steamId, library, initialGame, onClose }: 
             {!isCollapsed && (
               <div style={{ padding: "0 12px 12px" }}>
                 {ph.achievements.map((a, i) => {
-                  const done = checked.has(a.name); const isOpen = expanded.has(a.name); const tcol = tierColor(tierOf(a.rarity_pct)); const guide = guides[a.name];
+                  const done = checked.has(tk(a)); const isOpen = expanded.has(a.name); const tcol = tierColor(tierOf(a.rarity_pct)); const guide = guides[a.name];
                   return (
                     <div key={i} style={{ borderTop: `1px solid ${C.edge}` }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 4px" }}>
-                        <input type="checkbox" className="rm-check" checked={done} onChange={() => toggleCheck(a.name)} />
+                        <input type="checkbox" className="rm-check" checked={done} onChange={() => toggleCheck(tk(a))} />
                         <button onClick={() => flip(expanded, a.name, setExpanded)} style={{ flex: 1, minWidth: 0, textAlign: "left", background: "none", border: "none", cursor: "pointer", color: done ? C.inkFaint : C.ink, fontFamily: FONT_HEAD, fontWeight: 500, fontSize: 13.5, textDecoration: done ? "line-through" : "none", display: "flex", alignItems: "center", gap: 7 }}>
                           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{a.name}</span>
                           {a.hidden && <span style={{ fontFamily: FONT_MONO, fontSize: 9.5, color: C.inkFaint, border: `1px solid ${C.edge}`, borderRadius: 999, padding: "0 6px", flex: "none" }}>🔒 hidden</span>}

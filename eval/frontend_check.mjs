@@ -20,6 +20,7 @@ const entry = join(dir, "entry.ts");
 writeFileSync(entry, `
 export { safeUrl } from "${process.cwd()}/web/src/safeUrl";
 export { askStream, apiError, ApiError, isWaking, isPrivateProfile } from "${process.cwd()}/web/src/api";
+export { tickKeys } from "${process.cwd()}/web/src/ticks";
 `);
 const out = join(dir, "bundle.mjs");
 await build({
@@ -27,7 +28,7 @@ await build({
   define: { "import.meta.env.VITE_API_URL": '"http://api.test"' },
   logLevel: "silent",
 });
-const { safeUrl, askStream, apiError, ApiError, isPrivateProfile } = await import("file://" + out);
+const { safeUrl, askStream, apiError, ApiError, isPrivateProfile, tickKeys } = await import("file://" + out);
 
 // ── (e) safeUrl ──────────────────────────────────────────────────────────────
 globalThis.window = { location: { origin: "https://hundoai.vercel.app" } };
@@ -104,6 +105,17 @@ check("private: the same text inside an Error → panel", isPrivateProfile(new E
 check("private: other failures stay plain errors",
       !isPrivateProfile(new ApiError("No Steam account found", 404)) && !isPrivateProfile("Build failed") &&
       !isPrivateProfile(new ApiError("Rate limit reached", 429)) && !isPrivateProfile(null));
+
+// ── (h) checklist keys: twin achievement names tick separately (24.12) ─────────
+{
+  const plan = [{ name: "Champ", pct: 90 }, { name: "Solo", pct: 50 }, { name: "Champ", pct: 95 }];
+  const road = [plan[1], plan[0], plan[2]].map((a) => ({ name: a.name, rarity_pct: a.pct }));   // other order
+  const kp = tickKeys(plan, (a) => a.pct), kr = tickKeys(road, (a) => a.rarity_pct);
+  check("ticks: twins get different keys", kp(plan[0]) !== kp(plan[2]));
+  check("ticks: the rarer-first twin keeps the plain name (old saved ticks still match)",
+        kp(plan[2]) === "Champ" && kp(plan[0]) === "Champ#2" && kp(plan[1]) === "Solo");
+  check("ticks: Next up and the roadmap number twins the same way", kr(road[2]) === "Champ" && kr(road[1]) === "Champ#2");
+}
 
 const passed = results.filter(Boolean).length;
 console.log(`\n  ${passed} passed, ${results.length - passed} failed`);

@@ -277,7 +277,7 @@ export default function TrophyCase({ session, onSignOut, initialQuestion }: { se
         </div>
         <div style={{ flex: 1, minWidth: 240 }}>
           <div style={{ fontFamily: FONT_MONO, fontSize: 11, letterSpacing: "1.6px", textTransform: "uppercase", color: C.inkFaint }}>Profile audit</div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 11, marginTop: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(104px,1fr))", gap: 11, marginTop: 12 }}>
             <div style={tileStat}><div style={tileNum}>{p.unlocked.toLocaleString()}</div><div style={tileCap}>unlocked</div></div>
             <div style={tileStat}><div style={tileNum}>{p.perfect}</div><div style={tileCap}>perfect games</div></div>
             <div style={tileStat}><div style={tileNum}>{p.started}<span style={{ color: C.inkFaint, fontSize: 15 }}>/{p.gamesWithAch}</span></div><div style={tileCap}>started</div></div>
@@ -344,16 +344,17 @@ export default function TrophyCase({ session, onSignOut, initialQuestion }: { se
         </select>
         <div style={{ fontFamily: FONT_MONO, fontSize: 11, color: C.inkFaint, whiteSpace: "nowrap" }}>{page ? `${shown.length} of ${page.total.toLocaleString()}` : ""}</div>
       </div>
-      {p.ceiling && (
+      {(p.ceiling || !!p.overCap) && (
         <div style={{ fontFamily: FONT_MONO, fontSize: 11.5, color: C.inkDim, margin: "-6px 2px 14px" }}>
-          Showing your {p.gamesWithAch.toLocaleString()} most-played games with achievements — {p.ceiling.games.toLocaleString()} more ({p.ceiling.achievements.toLocaleString()} achievements) were left out to fit.
+          Showing your {p.gamesWithAch.toLocaleString()} most-played games with achievements — {((p.ceiling?.games ?? 0) + (p.overCap ?? 0)).toLocaleString()} more
+          {p.ceiling && !p.overCap ? ` (${p.ceiling.achievements.toLocaleString()} achievements)` : ""} weren't loaded, so totals here leave them out.
         </div>
       )}
 
       {/* GRID */}
       {shown.length > 0 ? (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(248px,1fr))", gap: 14 }}>
-          {shown.map((c) => <AchievementCard key={`${c.game}::${c.name}`} card={c} onClick={() => setSelected(c)} onGame={() => { const g = lib.games.find((x) => x.game === c.game); if (g) setGameView(g); }} />)}
+          {shown.map((c, i) => <AchievementCard key={`${i}:${c.game}::${c.name}`} card={c} onClick={() => setSelected(c)} onGame={() => { const g = lib.games.find((x) => x.game === c.game); if (g) setGameView(g); }} />)}
         </div>
       ) : (
         <div style={{ textAlign: "center", color: pageErr ? "#ef6a6a" : C.inkFaint, padding: 50, fontFamily: FONT_MONO, fontSize: 13 }}>
@@ -547,10 +548,10 @@ function GameModal({ g, steamId, onClose, onRoadmap, onCard }: { g: LibGame | Li
           {g.unlocked < g.total && <button onClick={onRoadmap} style={{ ...ctaBtn, marginTop: 16 }}>✦ Build me a roadmap to 100%</button>}
           <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 16 }}>
             {!full && <div style={{ color: err ? "#ef6a6a" : C.inkFaint, fontFamily: FONT_MONO, fontSize: 12, padding: 12, textAlign: "center" }}>{err ? `Couldn't load achievements: ${err}` : "Loading achievements…"}</div>}
-            {sorted.map((a) => {
+            {sorted.map((a, i) => {
               const col = tierColor(tierOf(a.pct));
               return (
-                <div key={a.name} onClick={() => onCard(a)} style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "8px 9px", borderRadius: 9, background: C.case, border: `1px solid ${C.edge}`, opacity: a.achieved ? 1 : 0.62, cursor: "pointer" }}>
+                <div key={`${i}:${a.name}`} onClick={() => onCard(a)} style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "8px 9px", borderRadius: 9, background: C.case, border: `1px solid ${C.edge}`, opacity: a.achieved ? 1 : 0.62, cursor: "pointer" }}>
                   <img src={a.icon} alt="" onError={onImgError} style={{ width: 34, height: 34, borderRadius: 7, objectFit: "cover", flex: "none", filter: a.achieved ? "none" : "saturate(.7)" }} />
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ fontFamily: FONT_HEAD, fontWeight: 600, fontSize: 13 }}>{a.name}{a.hidden ? " 🔒" : ""}</div>

@@ -22,7 +22,7 @@ from langgraph.graph import START, END, StateGraph
 
 from config import MAX_RETRIES, DEEPSEEK_MODEL_PRO, DEEPSEEK_MODEL_FLASH, ROADMAP_ENGINE
 from data_layer import steam_client
-from data_layer.frames import merged as merge_unlocks
+from data_layer.frames import merged as merge_unlocks, plain_title
 from data_layer.library import merged_view
 from .sandbox import run_user_code
 from .llm import call_llm, call_with_usage, current_usage
@@ -732,6 +732,58 @@ _ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii":
           "ix": 9, "x": 10, "xi": 11, "xii": 12, "xiii": 13}
 
 
+_MAX_PACE = 60   # unlocks/hour; above it achievements unlock in bulk (idle games) — no real pace
+
+
+def _pace_line(unlocked: int, total: int, playtime: float) -> str:
+    """This player's own pace → hours left. Empty when the rate is meaningless
+    ("4991/5000 in 3h ≈ 1919.6/hr, roughly 0h left" — 24.12)."""
+    rate = unlocked / playtime if playtime else 0
+    if not 0 < rate <= _MAX_PACE:
+        return ""
+    remaining = max(total - unlocked, 0)
+    hours = remaining / rate
+    left = "**under an hour**" if hours < 1 else f"roughly **{hours:.0f}h**"
+    return (f"At **your** pace ({unlocked}/{total} in {playtime:.0f}h ≈ {rate:.1f}/hr), "
+            f"{left} left for the remaining {remaining}.")
+
+
+def _pct(v: float) -> str:
+    """75.0 -> '75%', 78.57 -> '78.6%'; a rarity under 0.1 reads '<0.1%', never '0%'
+    (True Carnie at 0.04% was "only 0% of players have it" — 24.11)."""
+    v = float(v)
+    if 0 <= v < 0.05:
+        return "<0.1%"
+    return f"{v:.1f}".rstrip("0").rstrip(".") + "%"
+
+
+def _pct_left(pct: float, remaining: int) -> str:
+    """Whole-number percent that never reads "100%" while achievements remain
+    (4991/5000 rounded to "100% · 9 to go" — 24.11)."""
+    return f"{min(round(pct), 99) if remaining else round(pct)}%"
+
+
+_EDITION_WORDS = {"the", "of", "a", "an", "and", "edition", "definitive", "enhanced", "legacy",
+                  "remastered", "goty", "game", "complete", "deluxe", "anniversary"}
+
+
+def _about_game(hit: dict, game: str) -> bool:
+    """Is a search result about `game`? Its distinctive title words (and sequel
+    number) must show up in the hit's title/url/text — ALL of them for 1–2 word
+    titles, half for longer ones. A wrong-game guide is worse than none (24.11:
+    Bomber Crew's "Skeleton Crew" linked an Assassin's Creed page)."""
+    game = plain_title(game)
+    words = [w for w in re.findall(r"[a-z0-9]+", game.lower())
+             if w not in _EDITION_WORDS and (len(w) > 1 or w.isdigit() or w in _ROMAN)]
+    if not words:
+        return True
+    text = set(re.findall(r"[a-z0-9]+", " ".join(str(hit.get(k) or "") for k in ("title", "url", "content")).lower()))
+    if not _title_numbers(game) <= _title_numbers(" ".join(text)):
+        return False                       # "Hades II" ≠ a page about "Hades"
+    need = len(words) if len(words) <= 2 else (len(words) + 1) // 2
+    return sum(w in text for w in words) >= need
+
+
 def _title_numbers(s: str) -> set[int]:
     """Numbers in a game title — digits and Roman numerals ('Dark Souls III' → {3}).
     A lone 'i' is skipped: it's far more often a word than a sequel number."""
@@ -816,10 +868,7 @@ def time_estimate_node(state: AgentState, frames: dict[str, pd.DataFrame]) -> Ag
     if owned and total and unlocked >= total:
         personal = f"You've already 100%-ed **{target}** 🎉 — nothing left to grind."
     elif owned and playtime >= 1 and unlocked >= 3:
-        rate = unlocked / playtime  # achievements per hour, this player
-        if rate > 0:
-            personal = (f"At **your** pace ({unlocked}/{total} in {playtime:.0f}h ≈ {rate:.1f}/hr), "
-                        f"roughly **{remaining / rate:.0f}h** left for the remaining {remaining}.")
+        personal = _pace_line(unlocked, total, playtime)
 
     # Community average via CACHED Tavily (shared across users by game → bounded cost).
     results = cached_search(
@@ -1370,9 +1419,11 @@ def roadmap_node(state: AgentState, frames: dict[str, pd.DataFrame]) -> AgentSta
     def _one_link(a):
         # Cached per (game, achievement): the same hardest achievements are looked
         # up for every user who builds this roadmap (23.6b).
-        key = f"howto:{str(target).strip().lower()}:{a['name'].strip().lower()}"
-        hits = cached_search(key, f"{a['name']} {target} how to unlock", max_results=1)
-        return (a["name"], hits[0]["url"]) if hits else None
+        # v2: 5 results, keep the first that's about THIS game (v1 took the top hit blindly).
+        key = f"howto:v2:{str(target).strip().lower()}:{a['name'].strip().lower()}"
+        hits = cached_search(key, f"{a['name']} {target} how to unlock", max_results=5)
+        hit = next((h for h in hits if _about_game(h, target)), None)
+        return (a["name"], hit["url"]) if hit else None
 
     howto_links = []
     if hardest:
@@ -1383,7 +1434,7 @@ def roadmap_node(state: AgentState, frames: dict[str, pd.DataFrame]) -> AgentSta
         lines = []
         for a in items[:_ROADMAP_TIER_LIMIT]:
             r = _rarity(a)
-            pct = f"{r:.0f}% have it" if r is not None else "rarity unknown"
+            pct = f"{_pct(r if r < 10 else round(r))} have it" if r is not None else "rarity unknown"
             desc = (a.get("description") or "").strip()
             desc = f" — {desc}" if desc else ""
             lines.append(f"- **{a['name']}** ({pct}){desc}")
@@ -1399,7 +1450,7 @@ def roadmap_node(state: AgentState, frames: dict[str, pd.DataFrame]) -> AgentSta
     display_target = f"{target} (not in your library)" if unowned else target
     parts = [
         f"## 🗺️ Roadmap — {display_target}",
-        f"**{unlocked}/{total} unlocked ({pct_done:.0f}%) · {true_remaining} to go**",
+        f"**{unlocked}/{total} unlocked ({_pct_left(pct_done, true_remaining)}) · {true_remaining} to go**",
     ]
     if shown < true_remaining:
         parts.append(
@@ -1487,10 +1538,12 @@ def _audit_metrics(frames: dict[str, pd.DataFrame], steam_id: Optional[str] = No
                           "game": gname.get(r["appid"], str(r["appid"]))}
 
     locked = merged[~merged["achieved"] & merged["rarity_pct"].notna()]
-    data["easy_wins"] = [
-        {"name": str(row.display_name), "rarity_pct": float(row.rarity_pct),
+    data["easy_wins"] = [   # one per name+game, trimmed: some games repeat a name with trailing whitespace
+        {"name": row.nm, "rarity_pct": float(row.rarity_pct),
          "game": gname.get(row.appid, str(row.appid))}
-        for row in locked.sort_values("rarity_pct", ascending=False).head(5).itertuples(index=False)
+        for row in locked.assign(nm=locked["display_name"].astype(str).str.strip())
+                         .sort_values("rarity_pct", ascending=False)
+                         .drop_duplicates(["appid", "nm"]).head(5).itertuples(index=False)
     ]
 
     data["abandoned"] = [
@@ -1510,7 +1563,9 @@ def _audit_metrics(frames: dict[str, pd.DataFrame], steam_id: Optional[str] = No
         last = int(unlocks.max())
         data["momentum"] = {
             "last_unlock": pd.to_datetime(last, unit="s").strftime("%Y-%m-%d"),
-            "unlocks_last_30d": int((unlocks >= last - 30 * 86400).sum()),
+            # Anchored on the last unlock so a frozen snapshot audits the same every day —
+            # it is NOT "the last 30 days" (an idle player would look active; 24.11).
+            "unlocks_30d_before_last": int((unlocks >= last - 30 * 86400).sum()),
         }
 
     data["completion_by_game"] = [
@@ -1560,13 +1615,13 @@ def audit_node(state: AgentState, frames: dict[str, pd.DataFrame]) -> AgentState
     rarest = data.get("rarest") or {}
     if rarest.get("name"):
         r = rarest.get("rarity_pct")
-        rp = f"{r:.1f}%" if isinstance(r, (int, float)) else "?"
+        rp = _pct(r) if isinstance(r, (int, float)) else "?"
         parts.append(f"\n**🏆 Rarest flex** — {rarest['name']} ({rp}) in {rarest.get('game', '?')}")
 
     easy = data.get("easy_wins") or []
     if easy:
         lines = "\n".join(
-            f"- **{a.get('name')}** ({a.get('rarity_pct'):.0f}% have it) — {a.get('game')}"
+            f"- **{a.get('name')}** ({_pct(round(a.get('rarity_pct')))} have it) — {a.get('game')}"
             for a in easy if isinstance(a.get("rarity_pct"), (int, float))
         )
         if lines:
@@ -1584,14 +1639,15 @@ def audit_node(state: AgentState, frames: dict[str, pd.DataFrame]) -> AgentState
     if mom.get("last_unlock"):
         parts.append(
             f"\n**📈 Momentum** — last unlock {mom['last_unlock']} · "
-            f"{mom.get('unlocks_last_30d', 0)} in the last 30 days"
+            f"{mom.get('unlocks_30d_before_last', 0)} in the 30 days up to it"
         )
 
     focus = data.get("focus") or {}
     if focus.get("game"):
         parts.append(
             f"\n**🎯 Recommended focus** — {focus['game']}, only {focus.get('remaining', 0)} "
-            f"achievements left ({focus.get('pct', 0):.0f}%)"
+            f"achievement{'' if focus.get('remaining') == 1 else 's'} left "
+            f"({_pct_left(focus.get('pct', 0), focus.get('remaining', 0))})"
         )
         parts.append(f"\n_Want a roadmap for {focus['game']}? Just ask._")
 

@@ -63,7 +63,9 @@ LLM_MAX_TOKENS = int(os.environ.get("LLM_MAX_TOKENS", "4096"))
 # 0 disables. Keyed on the snapshot's build marker, so a rebuild invalidates
 # naturally without any explicit flush.
 ANSWER_CACHE_TTL_SECONDS = int(os.environ.get("ANSWER_CACHE_TTL_SECONDS", "21600"))  # 6h
-SNAPSHOT_DIR = "data/snapshot"  # base dir; each user gets a <steam_id>/ subdir
+# Base dir; each user gets a <steam_id>/ subdir. Env-overridable (absolute path) so an isolated
+# test run never touches data/snapshot — child processes inherit it.
+SNAPSHOT_DIR = os.environ.get("SNAPSHOT_DIR", "data/snapshot")
 
 # Disposable charts: generated PNGs are regenerable from the snapshot, so the API
 # sweeps data/charts/ to keep it from growing unbounded (one file per question).

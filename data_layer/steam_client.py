@@ -17,7 +17,7 @@ BASE = "https://api.steampowered.com"
 _RETRY = Retry(
     total=3,
     backoff_factor=0.5,                       # 0.5s, 1s, 2s
-    status_forcelist=(429, 500, 502, 503, 504),
+    status_forcelist=(420, 429, 500, 502, 503, 504),   # 420 = Steam's "slow down" (seen in 24.11)
     allowed_methods=("GET",),
     respect_retry_after_header=True,
     raise_on_status=True,                     # exhausted retries -> RetryError

@@ -15,6 +15,7 @@ from pathlib import Path
 import requests
 
 from config import TAVILY_API_KEY
+from data_layer.frames import plain_title
 
 _ENDPOINT = "https://api.tavily.com/search"
 
@@ -30,6 +31,7 @@ def web_search(query: str, max_results: int = 3) -> list[dict]:
     [{title, url, content}]. Empty list if no key is set or the call fails."""
     if not TAVILY_API_KEY:
         return []
+    query = plain_title(query)   # "GTA III [12100]" → "GTA III": the tag means nothing to the web
     try:
         resp = requests.post(
             _ENDPOINT,

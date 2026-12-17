@@ -14,6 +14,7 @@ the default STEAM_ID so the existing eval keeps working untouched.
 """
 import itertools
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -293,7 +294,8 @@ def _fetch_one(kind: str, steam_id: str, appid: int) -> tuple[str, int, dict, bo
         else:
             data = steam_client.get_global_achievement_pct(appid)
     except Exception as exc:
-        print(f"  [fetch] {kind} {appid} failed: {type(exc).__name__}: {str(exc)[:120]}")
+        msg = re.sub(r"key=[^&\s]+", "key=***", str(exc))[:160]   # the URL carries the Steam key
+        _say(f"  [fetch] {kind} {appid} failed: {type(exc).__name__}: {msg}")
         return kind, appid, {}, False, False
     if key:
         cache.set(key, json.dumps(data, separators=(",", ":")), _SHARED_TTL[kind])
@@ -419,11 +421,15 @@ class _Rows:
         self.ach = _Sink(out / ACHIEVEMENTS_PARQUET, {**ACHIEVEMENTS_DTYPES, "icon": "str"})
         self.unl = _Sink(out / UNLOCKS_PARQUET, PLAYER_UNLOCKS_DTYPES)
         self.pending: dict[int, dict] = {}
+        self.empty: set[int] = set()           # games whose schema lists 0 achievements
 
     def add(self, kind: str, appid: int, data: dict) -> None:
         if kind == "ach":
             self._unlocks(appid, data)
             return
+        if kind == "schema" and not ((((data or {}).get("game") or {}).get("availableGameStats") or {})
+                                     .get("achievements")):
+            self.empty.add(appid)
         p = self.pending.setdefault(appid, {})
         p[kind] = data
         if len(p) == 2:
@@ -565,6 +571,12 @@ def build_snapshot(steam_id: str = STEAM_ID, progress_cb=None, owned: dict | Non
                         print(f"  {done}/{total} calls done")
                 del finished, fut, data
 
+        # Steam answers the unlock call with 500 for a game that has no achievements —
+        # nothing to fetch, so neither retried nor recorded as a hole (24.12).
+        def real(fails):
+            return [(k, a) for k, a in fails if not (k == "ach" and a in rows.empty)]
+        failed = real(failed)
+
         # One retry pass over the failures (Steam 429s/5xx cluster in bursts; the
         # session already backed off, so a second try minutes later usually lands).
         if failed:
@@ -579,6 +591,7 @@ def build_snapshot(steam_id: str = STEAM_ID, progress_cb=None, owned: dict | Non
                         failed.append((kind, appid))
                     if progress_cb:
                         progress_cb(done, total)   # heartbeat the build lock
+            failed = real(failed)                  # schemas that only arrived in the retry
 
         # Fail LOUDLY rather than store a snapshot with silent holes: a user whose
         # build half-failed would otherwise see wrong totals for SNAPSHOT_TTL_DAYS.
@@ -630,6 +643,13 @@ def build_snapshot(steam_id: str = STEAM_ID, progress_cb=None, owned: dict | Non
 # everything to the OS when it exits. Lock, heartbeat and status stay in the API;
 # the child just runs build_snapshot() and reports over stdout.
 _PROGRESS, _ERROR = "@@progress ", "@@error "
+
+
+def _say(line: str) -> None:
+    """One write per line. print() writes text and newline separately, so a worker
+    thread's message could land inside a progress line and kill the build (24.11)."""
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
 _CHILD_ERRORS = {c.__name__: c for c in (PrivateProfileError, SnapshotIncompleteError)}
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -656,7 +676,7 @@ def _build_in_subprocess(steam_id: str, progress_cb=None, owned: dict | None = N
         for line in proc.stdout:
             if line.startswith(_PROGRESS):
                 if progress_cb:
-                    progress_cb(*map(int, line[len(_PROGRESS):].split()))
+                    progress_cb(*map(int, line[len(_PROGRESS):].split()[:2]))
             elif line.startswith(_ERROR):
                 err = json.loads(line[len(_ERROR):])
             else:
@@ -692,9 +712,9 @@ def _child_main(steam_id: str) -> None:
     raw = sys.stdin.read()
     try:
         build_snapshot(steam_id, owned=json.loads(raw) if raw.strip() else None,
-                       progress_cb=lambda d, t: print(f"{_PROGRESS}{d} {t}", flush=True))
+                       progress_cb=lambda d, t: _say(f"{_PROGRESS}{d} {t}"))
     except BaseException as e:   # noqa: BLE001 — report every failure to the parent
-        print(_ERROR + json.dumps({"type": type(e).__name__, "msg": str(e)}), flush=True)
+        _say(_ERROR + json.dumps({"type": type(e).__name__, "msg": str(e)}))
         sys.exit(1)
 
 

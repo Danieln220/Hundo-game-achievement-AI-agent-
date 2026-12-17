@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Card, LibGame, LibraryData } from "../types";
 import { C, tierOf, tierColor, pctLabel, HOLO, onImgError } from "../tcTheme";
+import { tickKeys } from "../ticks";
 
 // "Next up" — the app's front door. Everything here comes from the /library
 // summary the shell already loaded (next-up game, curator, games); no agent
@@ -55,6 +56,7 @@ export default function PlanHome({ lib, steamId, onRoadmap, onAsk, onCard, onGam
   }, [next]);
 
   const [checked, setChecked] = useState<Set<string>>(new Set());
+  const tk = useMemo(() => tickKeys([...plan.quick, ...plan.grind], (a) => a.pct), [plan]);
   useEffect(() => { setChecked(new Set(next ? loadChecked(steamId, next.game) : [])); }, [steamId, next]);
   function toggle(name: string) {
     if (!next) return;
@@ -64,7 +66,7 @@ export default function PlanHome({ lib, steamId, onRoadmap, onAsk, onCard, onGam
     saveChecked(steamId, next.game, [...s]);
   }
   const checkable = plan.quick.length + plan.grind.length;
-  const done = [...plan.quick, ...plan.grind].filter((a) => checked.has(a.name)).length;
+  const done = [...plan.quick, ...plan.grind].filter((a) => checked.has(tk(a))).length;
 
   const stalled = lib.curator.stalled.flatMap((s) => {
     const g = lib.games.find((x) => x.game === s.game);
@@ -104,14 +106,14 @@ export default function PlanHome({ lib, steamId, onRoadmap, onAsk, onCard, onGam
               </div>
 
               <div style={{ ...label, color: C.uncommon, padding: "16px 22px 8px" }}>Quick wins · chase these first</div>
-              {plan.quick.map((a) => {
+              {plan.quick.map((a, i) => {
                 const col = tierColor(tierOf(a.pct));
                 return (
-                  <div key={a.name} style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap", padding: "12px 22px", borderTop: "1px solid rgba(255,255,255,.05)", opacity: checked.has(a.name) ? 0.55 : 1 }}>
-                    <input type="checkbox" className="rm-check" aria-label={`Done: ${a.name}`} checked={checked.has(a.name)} onChange={() => toggle(a.name)} />
+                  <div key={`${i}:${a.name}`} style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap", padding: "12px 22px", borderTop: "1px solid rgba(255,255,255,.05)", opacity: checked.has(tk(a)) ? 0.55 : 1 }}>
+                    <input type="checkbox" className="rm-check" aria-label={`Done: ${a.name}`} checked={checked.has(tk(a))} onChange={() => toggle(tk(a))} />
                     <img src={a.icon} alt="" onError={onImgError} style={{ width: 44, height: 44, borderRadius: 9, objectFit: "cover", flex: "none", border: `1px solid ${C.edge}`, filter: "saturate(.8)" }} />
                     <button onClick={() => onCard(a)} style={{ flex: "1 1 200px", minWidth: 0, background: "none", border: "none", padding: 0, textAlign: "left", cursor: "pointer", color: C.ink }}>
-                      <div style={{ fontFamily: FONT_HEAD, fontWeight: 600, fontSize: 15, textDecoration: checked.has(a.name) ? "line-through" : "none" }}>{a.name}</div>
+                      <div style={{ fontFamily: FONT_HEAD, fontWeight: 600, fontSize: 15, textDecoration: checked.has(tk(a)) ? "line-through" : "none" }}>{a.name}</div>
                       <div style={{ fontSize: 12.5, lineHeight: 1.4, color: "#a9b2c6", marginTop: 3 }}>{a.desc || (a.hidden ? "Hidden — ask for the guide to see the steps." : "")}</div>
                     </button>
                     {/* chip + action wrap to their own line on narrow screens */}
@@ -127,13 +129,13 @@ export default function PlanHome({ lib, steamId, onRoadmap, onAsk, onCard, onGam
                 <>
                   <div style={{ ...label, color: C.rare, padding: "16px 22px 8px", borderTop: "1px solid rgba(255,255,255,.05)" }}>Then the grind</div>
                   <div style={{ display: "flex", flexDirection: "column", padding: "0 22px 8px" }}>
-                    {plan.grind.map((a) => {
+                    {plan.grind.map((a, i) => {
                       const col = tierColor(tierOf(a.pct));
                       return (
-                        <div key={a.name} style={{ display: "flex", alignItems: "center", gap: 14, padding: "9px 0", opacity: checked.has(a.name) ? 0.55 : 1 }}>
-                          <input type="checkbox" className="rm-check" aria-label={`Done: ${a.name}`} checked={checked.has(a.name)} onChange={() => toggle(a.name)} />
+                        <div key={`${i}:${a.name}`} style={{ display: "flex", alignItems: "center", gap: 14, padding: "9px 0", opacity: checked.has(tk(a)) ? 0.55 : 1 }}>
+                          <input type="checkbox" className="rm-check" aria-label={`Done: ${a.name}`} checked={checked.has(tk(a))} onChange={() => toggle(tk(a))} />
                           <button onClick={() => onCard(a)} style={{ flex: 1, minWidth: 0, background: "none", border: "none", padding: 0, textAlign: "left", cursor: "pointer", fontSize: 13.5, color: "#cfd6e4" }}>
-                            <span style={{ fontFamily: FONT_HEAD, fontWeight: 600, color: C.ink, textDecoration: checked.has(a.name) ? "line-through" : "none" }}>{a.name}</span>
+                            <span style={{ fontFamily: FONT_HEAD, fontWeight: 600, color: C.ink, textDecoration: checked.has(tk(a)) ? "line-through" : "none" }}>{a.name}</span>
                             <span style={{ color: "#7b8499" }}> · {a.desc || (a.hidden ? "hidden — ask for the guide to see the steps" : "")}</span>
                           </button>
                           <span style={{ fontFamily: FONT_MONO, fontWeight: 700, fontSize: 11.5, color: col, whiteSpace: "nowrap" }}>{pctLabel(a.pct)}</span>
@@ -183,7 +185,7 @@ export default function PlanHome({ lib, steamId, onRoadmap, onAsk, onCard, onGam
             <section style={{ ...panel, display: "flex", flexDirection: "column", padding: 18 }}>
               <span style={{ ...label, marginBottom: 8 }}>Where you stalled</span>
               {stalled.map(({ g }) => (
-                <div key={g.game} style={{ display: "flex", alignItems: "center", gap: 12, padding: "9px 0", borderTop: "1px solid rgba(255,255,255,.05)" }}>
+                <div key={g.app} style={{ display: "flex", alignItems: "center", gap: 12, padding: "9px 0", borderTop: "1px solid rgba(255,255,255,.05)" }}>
                   <button onClick={() => onGame(g)} style={{ flex: 1, minWidth: 0, background: "none", border: "none", padding: 0, textAlign: "left", cursor: "pointer", fontFamily: FONT_HEAD, fontWeight: 600, fontSize: 14, color: C.ink, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{g.game}</button>
                   <span style={{ width: 52, height: 6, flex: "none", borderRadius: 3, background: C.case2, overflow: "hidden" }}><span style={{ display: "block", height: "100%", width: `${g.pct.toFixed(1)}%`, background: C.gold }} /></span>
                   <span style={{ fontFamily: FONT_MONO, fontSize: 11.5, color: "#a9b2c6", width: 44, textAlign: "right", flex: "none" }}>{g.pct.toFixed(1)}%</span>
@@ -219,8 +221,8 @@ export default function PlanHome({ lib, steamId, onRoadmap, onAsk, onCard, onGam
             <span style={{ fontFamily: FONT_MONO, fontSize: 11, color: C.inkDim }}>locked for you, unlocked by most players</span>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(240px,1fr))", gap: 12 }}>
-            {quickAnywhere.map((c) => (
-              <button key={`${c.game}::${c.name}`} onClick={() => onCard(c)} style={{ display: "flex", alignItems: "center", gap: 12, textAlign: "left", padding: 12, border: `1px solid ${C.edge}`, borderRadius: 12, cursor: "pointer", background: C.case, color: C.ink, minWidth: 0 }}>
+            {quickAnywhere.map((c, i) => (
+              <button key={`${i}:${c.game}::${c.name}`} onClick={() => onCard(c)} style={{ display: "flex", alignItems: "center", gap: 12, textAlign: "left", padding: 12, border: `1px solid ${C.edge}`, borderRadius: 12, cursor: "pointer", background: C.case, color: C.ink, minWidth: 0 }}>
                 <img src={c.icon} alt="" onError={onImgError} style={{ width: 44, height: 44, borderRadius: 9, objectFit: "cover", flex: "none", border: `1px solid ${C.edge}` }} />
                 <span style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
                   <span style={{ fontFamily: FONT_HEAD, fontWeight: 600, fontSize: 13.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.name}</span>

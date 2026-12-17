@@ -26,7 +26,7 @@ from config import STEAM_ID
 from data_layer.frames import merged
 from data_layer.library import merged_view
 from data_layer.snapshot import load_frames
-from .graph import _match_owned_game
+from .graph import _match_owned_game, _pct
 
 # Anything here means "not a simple lookup" — comparisons, guides, plans, time
 # estimates, follow-ups, and bare pronouns that need conversation history.
@@ -43,10 +43,7 @@ _FALLTHROUGH = re.compile(
 )
 
 
-def _p(v: float) -> str:
-    """75.0 -> '75%', 78.57 -> '78.6%' — percentages without trailing zeros."""
-    s = f"{float(v):.1f}".rstrip("0").rstrip(".")
-    return f"{s}%"
+_p = _pct   # shared with the audit/roadmap (graph.py)
 
 
 _M_COLS = ["appid", "display_name", "rarity_pct", "hidden", "achieved", "unlock_time"]
@@ -154,6 +151,8 @@ def _recent(q, ctx):
     if u.empty:
         return None
     n = _count_in(qq)
+    if n == 1 and not re.search(r"\b(most\s+recent|last|latest)\b", qq, re.I):
+        n = 5     # "recently" / "recent achievements" want a short list, not one item (24.11)
     if n > 1:
         latest = u.sort_values("unlock_time", ascending=False)
         # "which three GAMES most recently…" → N distinct games (latest unlock
@@ -233,8 +232,11 @@ def _easy_wins(q, ctx):
         locked = locked[locked["appid"] == appid]
     if locked.empty:
         return None
-    rows = locked.sort_values("rarity_pct", ascending=False).head(5)
-    lines = [f"- **{r.display_name}** ({_p(r.rarity_pct)} of players have it) — {_g(ctx, r.appid)}"
+    # Some games reuse one name for several achievements, told apart only by trailing
+    # whitespace — list each name+game once, trimmed (24.11).
+    rows = (locked.assign(nm=locked["display_name"].astype(str).str.strip())
+                  .sort_values("rarity_pct", ascending=False).drop_duplicates(["appid", "nm"]).head(5))
+    lines = [f"- **{r.nm}** ({_p(r.rarity_pct)} of players have it) — {_g(ctx, r.appid)}"
              for r in rows.itertuples(index=False)]
     where = f" in **{_g(ctx, appid)}**" if appid is not None else ""
     return f"Easiest achievements you're still missing{where}:\n" + "\n".join(lines)
@@ -353,7 +355,9 @@ _SHAPES: list[tuple[str, re.Pattern, Optional[re.Pattern], Callable]] = [
      re.compile(r"\b(locked|haven'?t|not\s+unlocked|missing|still\s+(get|pull|unlock)|to\s+unlock|rarer\s+than)\b", re.I),
      _rarest),
     ("most_common", re.compile(r"\bmost\s+common\b", re.I), None, _most_common),
-    ("recent", re.compile(r"\b(most\s+recent|last|latest)\b.{0,30}\b(achievement|unlock|pull)", re.I),
+    ("recent", re.compile(r"\b(most\s+recent|last|latest)\b.{0,30}\b(achievement|unlock|pull)"
+                          r"|\brecent\s+(achievements?|unlocks?|pulls?)\b"
+                          r"|\b(unlock\w*|earn\w*|got|get)\b.{0,20}\brecently\b", re.I),
      None, _recent),
     ("hidden", re.compile(r"\bhidden\b.{0,40}\bachievements?\b|\bachievements?\b.{0,40}\bhidden\b", re.I),
      None, _hidden),
@@ -375,7 +379,7 @@ _SHAPES: list[tuple[str, re.Pattern, Optional[re.Pattern], Callable]] = [
      None, _no_ach_games),
     ("started_count", re.compile(r"how\s+many\s+(of\s+my\s+)?games\b.{0,40}\b(progress|started|touched)", re.I),
      None, _started_count),
-    ("stalled", re.compile(r"\b(stalled|abandoned)\b", re.I), None, _stalled),
+    ("stalled", re.compile(r"\b(stalled|abandon(ed)?)\b", re.I), None, _stalled),
     ("totals", re.compile(r"how\s+many\s+achievements?\s+(have|did|do)\s+i|\b(overall|total)\s+(completion|progress|achievements)\b|what('?s|\s+is)\s+my\s+(overall\s+)?completion", re.I),
      None, _totals),
 ]

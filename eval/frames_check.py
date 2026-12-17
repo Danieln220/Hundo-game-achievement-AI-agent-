@@ -173,6 +173,16 @@ try:
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
+# 24.12: two owned games with the SAME title (old + re-release: GTA III, Civ IV) — the AI
+# picked one at random. The most-played keeps the plain title, the rest get "[appid]".
+from data_layer.frames import _games_frame  # noqa: E402
+gf = _games_frame([{"appid": 10, "name": "GTA III", "playtime_forever": 5},
+                   {"appid": 20, "name": "GTA III", "playtime_forever": 900},
+                   {"appid": 30, "name": "Hades", "playtime_forever": 1}])
+check("duplicate titles: most-played keeps the name, others get [appid]",
+      list(gf["name"]) == ["GTA III [10]", "GTA III", "Hades"], list(gf["name"]))
+check("duplicate titles: names are unique afterwards", gf["name"].is_unique)
+
 print()
 passed, total = sum(_results), len(_results)
 print(f"  {passed} passed, {total - passed} failed")

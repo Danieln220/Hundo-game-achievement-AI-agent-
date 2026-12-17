@@ -3,8 +3,9 @@
 Usage (from repo root):
     python -m eval.run_eval
 
-Scoring: case-insensitive substring match. For comma-separated expected values
-(e.g. Q07 with 7 game names) a question passes if ANY part is found in the answer.
+Scoring: case-insensitive substring match. Expected answers are COMPUTED from the
+snapshot under test (eval/golden_truth.py, 24.12) — a question passes if ANY of
+them is found in the answer.
 """
 import argparse
 import json
@@ -15,6 +16,9 @@ from datetime import datetime
 from pathlib import Path
 
 from agent import run
+from config import STEAM_ID
+from data_layer.snapshot import load_frames
+from eval.golden_truth import expected_for
 
 # LLM answers can contain non-cp1252 chars (typographic dashes, accents); print UTF-8.
 try:
@@ -34,15 +38,11 @@ def _normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
-def _score(expected: str, answer: str) -> bool:
-    """Pass if any comma-separated part of `expected` appears in `answer`.
-
-    Strips markdown formatting from the answer before checking so that
-    **bold** text doesn't break substring matches.
-    """
+def _score(expected: list[str], answer: str) -> bool:
+    """Pass if any acceptable answer appears in `answer`. Strips markdown formatting
+    from the answer first so **bold** text doesn't break substring matches."""
     answer_norm = _normalize(answer)
-    parts = [_normalize(p) for p in expected.split(",")]
-    return any(part in answer_norm for part in parts if part)
+    return any(part in answer_norm for part in (_normalize(p) for p in expected) if part)
 
 
 def main() -> None:
@@ -61,6 +61,11 @@ def main() -> None:
             return
     elif args.limit:
         questions = questions[: args.limit]
+    truth = expected_for(load_frames(STEAM_ID))       # the agent answers about STEAM_ID
+    skipped = [q["id"] for q in questions if not truth.get(q["id"])]
+    questions = [q for q in questions if truth.get(q["id"])]
+    if skipped:
+        print(f"Skipped (game not in this library): {', '.join(skipped)}")
     total = len(questions)
     passed    = 0
     records   = []
@@ -72,7 +77,7 @@ def main() -> None:
     for q in questions:
         qid      = q["id"]
         question = q["question"]
-        expected = q["expected"]
+        expected = truth[qid]
         qtype    = q.get("type", "?")
 
         t0 = time.time()
@@ -93,7 +98,7 @@ def main() -> None:
 
         print(f"{qid:<6} {qtype:<12} {status:<7} {elapsed:>5}s  {question[:55]}")
         if not ok:
-            print(f"       expected : {expected[:80]}")
+            print(f"       expected : {', '.join(expected)[:80]}")
             print(f"       got      : {answer[:80]}")
 
         records.append({

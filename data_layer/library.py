@@ -356,6 +356,9 @@ def _summary(cards: pd.DataFrame, merged: pd.DataFrame, games: pd.DataFrame, met
         "ceiling": ({"games": meta["ceiling_dropped_games"],
                      "achievements": meta.get("ceiling_dropped_achievements", 0)}
                     if meta.get("ceiling_dropped_games") else None),
+        # Games with achievements past the build's game cap (snapshot._MAX_FETCH_GAMES): never
+        # fetched, so the totals above leave them out — the page must say so (24.12).
+        "overCap": int(meta.get("over_cap") or 0),
     }
     # Narrow column sets everywhere: a row filter copies every column it keeps.
     curator = _curator(merged[["appid", "api_name", "display_name", "rarity_pct", "achieved"]],
@@ -388,7 +391,8 @@ def _summary(cards: pd.DataFrame, merged: pd.DataFrame, games: pd.DataFrame, met
             "flex": flex, "library": [g["game"] for g in games_out], "tiers": tiers, "next": nxt}
 
 
-_FORMAT = 4   # library.json "format": 4 = mapped frames + cards with rp/ln/lg/o_* (24.7b-2)
+_FORMAT = 5   # library.json "format": 4 = mapped frames + cards with rp/ln/lg/o_* (24.7b-2);
+              # 5 = duplicate game titles made unique (24.12) — old files regenerate
 
 
 def write_library_files(snap: Path, version: str) -> None:
