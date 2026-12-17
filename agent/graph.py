@@ -88,6 +88,13 @@ Common analysis patterns:
 - "stuck"/"overlooked": played game, HIGH rarity_pct achievements the player has NOT unlocked.
 - "how many away from completing X": total achievements in the game minus unlocked count.
 - "what to play next": among games with progress but <100%, fewest achievements remaining.
+- Game NAMES live only in `games`: merge on appid before showing a name
+  (achievements/player_unlocks have no `name` column).
+- "neglected" / "last played" / "haven't touched": there is NO last-played date — use each game's
+  most recent unlock_time as the proxy (say so).
+- "never unlocked an achievement" / zero unlocks / completion % / achievements left per game:
+  ONLY games that HAVE achievements (appid in achievements['appid']) — many owned games have
+  none, and those are never "0 unlocked" or "0% complete".
 
 Dates: unlock_time is Unix SECONDS. When a date is part of the answer, convert it with
 pd.to_datetime(value, unit='s').strftime('%Y-%m-%d') — this needs NO import (pd is preloaded).
@@ -221,7 +228,12 @@ REASON: <one line>
 
 Say VERDICT: RETRY ONLY for a clear problem: the result doesn't address what was asked, the code
 used obviously wrong logic, or the value is implausible. If it reasonably answers the question, say
-VERDICT: OK. Do NOT nitpick formatting or phrasing — only correctness."""
+VERDICT: OK. Do NOT nitpick formatting or phrasing — only correctness.
+
+The data holds ONLY: owned games (name, total playtime), each game's achievements (global rarity,
+hidden flag) and which ones the player unlocked, with unlock times. There is NO last-played date,
+genre, price or session data — a sensible proxy (e.g. latest unlock time for "last played") or a
+reasonable reading of vague wording is OK, never a reason to RETRY."""
 
 _INSIGHT_SYSTEM = """You are a helpful Steam achievement coach. Given the user's question and the
 answer they just received, add ONE short, genuinely useful follow-up suggestion or observation
@@ -435,7 +447,8 @@ def generate_chart_spec(state: AgentState, frames: dict[str, pd.DataFrame]) -> O
         f"Analysis result (the answer shown to the user):\n{state.get('last_result', '')}\n\n"
         "Return the chart dataset via result = json.dumps({...}) as specified."
     )
-    raw = call_llm(prompt, model=DEEPSEEK_MODEL_PRO, system=_CHART_SPEC_SYSTEM)
+    # Mechanical: reshape an already-computed result into JSON → no reasoning (24.13).
+    raw = call_llm(prompt, model=DEEPSEEK_MODEL_PRO, system=_CHART_SPEC_SYSTEM, thinking=False)
     result, error = run_user_code(_extract_code(raw), frames, state.get("steam_id"))
     if error or not result:
         print(f"[chart] spec generation failed: {error or 'no output'}")
@@ -491,6 +504,9 @@ def howto_identity(question: str) -> Optional[str]:
 _HOWTO_SEARCH_KEY = "howto_guide:v1:"
 
 
+FAST_FIRST_ATTEMPT = True  # 24.13 — False = reason on every attempt (old behaviour)
+
+
 def plan_code_node(state: AgentState) -> AgentState:
     """PRO model: in ONE call, decide the route + interpretation AND (for analysis)
     write the pandas code. Merging the old planner + write_code saves a whole LLM
@@ -530,7 +546,13 @@ def plan_code_node(state: AgentState) -> AgentState:
         f"Question: {state['question']}\n"
         f"{error_context}"
     )
-    raw = call_llm(prompt, model=DEEPSEEK_MODEL_PRO, system=_PLAN_CODE_SYSTEM)
+    # 24.13: the FIRST attempt skips reasoning (measured 2-4 s vs 6-42 s, same answers on
+    # 20 hard questions); a retry — crash, invalid result or reviewer reject — reasons.
+    think = bool(problem) or not FAST_FIRST_ATTEMPT
+    raw = call_llm(prompt, model=DEEPSEEK_MODEL_PRO, system=_PLAN_CODE_SYSTEM, thinking=think)
+    if think and not raw.strip():
+        # Reasoning ate the whole budget (seen at 4096 AND 8192 — ~100 s): answer without it.
+        raw = call_llm(prompt, model=DEEPSEEK_MODEL_PRO, system=_PLAN_CODE_SYSTEM, thinking=False)
 
     # Tolerant structured-response parse (22.7) — see _parse_plan_response.
     route, interpretation, clarify, plan, code_text = _parse_plan_response(raw)
@@ -612,7 +634,9 @@ def _run_verify(state: AgentState) -> Optional[str]:
         f"Code that ran:\n{state.get('last_code', '')}\n\n"
         f"Result: {state['last_result']}"
     )
-    resp = call_llm(prompt, model=DEEPSEEK_MODEL_FLASH, system=_VERIFY_SYSTEM, max_tokens=1024)
+    # 2048: an empty (reasoning-exhausted) review would silently PASS — the fast first
+    # attempt (24.13) leans on this reviewer, so give it room.
+    resp = call_llm(prompt, model=DEEPSEEK_MODEL_FLASH, system=_VERIFY_SYSTEM, max_tokens=2048)
 
     retry, reason = False, ""
     for line in resp.splitlines():

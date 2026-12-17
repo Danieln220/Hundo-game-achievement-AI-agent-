@@ -165,6 +165,11 @@ def call_llm(prompt: str, model: str = DEEPSEEK_MODEL_FLASH, system: str = "",
             if not text and choice.finish_reason == "length":
                 print(f"[llm] WARN {model}: max_tokens={max_tokens} exhausted by "
                       "reasoning — empty answer (raise the cap)")
+            elif not text and attempt < _MAX_ATTEMPTS - 1:
+                # A finished-but-EMPTY reply happens now and then (24.13: a blank eval
+                # answer) — never useful, so ask again instead of passing it on.
+                print(f"[llm] WARN {model}: empty reply (finish={choice.finish_reason}) — retrying")
+                continue
             return text
         except _RETRYABLE as exc:
             last_exc = exc
