@@ -133,6 +133,11 @@ def main() -> None:
     misses("how do I unlock Friendly in Rocket League?")
     misses("what about Rocket League?")                    # follow-up
     misses("what games did I play recently?")             # playtime, not unlocks
+    # 24.13 live misses: a different question answered instantly is worse than a slow right one
+    misses("which game took me the longest from first unlock to last unlock?")
+    misses("which of my games has the most hidden achievements?")
+    misses("how many hidden achievements are in Hollow Knight?")
+    hits("how many hidden achievements have I unlocked?", "hidden")
     misses("when did I unlock it?")                        # pronoun, needs history
     misses("compare me with my friends")
     misses("How many achievements does Assetto Corsa have and how many have I unlocked?")

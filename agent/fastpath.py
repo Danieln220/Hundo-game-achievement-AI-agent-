@@ -358,9 +358,12 @@ _SHAPES: list[tuple[str, re.Pattern, Optional[re.Pattern], Callable]] = [
     ("recent", re.compile(r"\b(most\s+recent|last|latest)\b.{0,30}\b(achievement|unlock|pull)"
                           r"|\brecent\s+(achievements?|unlocks?|pulls?)\b"
                           r"|\b(unlock\w*|earn\w*|got|get)\b.{0,20}\brecently\b", re.I),
-     None, _recent),
+     # "first unlock to last unlock" is a SPAN question, not "my latest unlock" (24.13 live miss)
+     re.compile(r"\b(first|longest|span|between|gap)\b", re.I), _recent),
     ("hidden", re.compile(r"\bhidden\b.{0,40}\bachievements?\b|\bachievements?\b.{0,40}\bhidden\b", re.I),
-     None, _hidden),
+     # _hidden only knows LIBRARY totals — per-game / "which game has the most" go to the agent
+     re.compile(r"\b(which|most|fewest|per\s+game|each\s+game|by\s+game)\b"
+                r"|\bin\s+(?!(my|all|total)\b)\w", re.I), _hidden),
     ("perfect", re.compile(r"\bperfect(ed)?\s+games?\b|\bfully\s+complet\w+|\b100%\s*(complete|done|games?)\b|\bgames?\s+(at|with)\s+100%", re.I),
      None, _perfect),
     ("closest", re.compile(r"\bclosest\b.{0,30}\b(100|complet|finish)|\balmost\s+(done|complete|finished)\b", re.I),
