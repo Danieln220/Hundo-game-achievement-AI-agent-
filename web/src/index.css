@@ -579,10 +579,10 @@ html { scroll-behavior: smooth; }
 .landing-chip-common { color: #a9b2c6; border-color: rgba(126,138,160,.45); }
 .landing-chip-rare { color: var(--rare); border-color: rgba(139,123,240,.45); }
 .landing-chip-ultra { color: var(--ultra-a); border-color: rgba(240,192,74,.45); background: rgba(240,192,74,.08); font-size: 13px; padding: 5px 9px; }
-.landing-ask { background: transparent; border: none; padding: 0; color: var(--ink-dim); font-family: "JetBrains Mono", monospace; font-size: 10.5px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.landing-ask { background: transparent; border: none; padding: 10px 0; margin: -10px 0; /* 24.15: ~36px tap area, same look */ color: var(--ink-dim); font-family: "JetBrains Mono", monospace; font-size: 10.5px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .landing-ask:hover { color: var(--gold); }
 .landing-ask-off { text-decoration: none; cursor: default; }
-.landing-card .landing-ask { margin-top: 12px; align-self: flex-start; font-family: "Chakra Petch", sans-serif; font-size: 13px; font-weight: 600; text-decoration: none; color: var(--gold); }
+.landing-card .landing-ask { margin-top: 2px; align-self: flex-start; font-family: "Chakra Petch", sans-serif; font-size: 13px; font-weight: 600; text-decoration: none; color: var(--gold); }
 .landing-plan-grind { display: flex; flex-direction: column; gap: 7px; padding: 0 20px 14px; font-size: 11.5px; }
 .landing-plan-grind > span { display: flex; justify-content: space-between; gap: 12px; color: #cfd6e4; }
 .landing-plan-grind > span.muted { color: #a9b2c6; }
@@ -755,3 +755,17 @@ html { scroll-behavior: smooth; }
 .fb-send { background: linear-gradient(180deg, var(--gold), #c9991f); color: #1a1303; border: none; }
 .fb-send:disabled { opacity: .5; cursor: default; }
 .fb-note a { color: var(--ink-dim); }
+
+/* 24.15 mobile: one page wrapper (case, Next up, roadmap) + a compact header on phones */
+.tc-page { max-width: 1320px; margin: 0 auto; padding: 0 32px 110px; }
+@media (max-width: 560px) {
+  .tc-page { padding: 0 14px 110px; }
+  .stall-bar { display: none !important; }
+  /* header: [logo][name · counts][avatar] on one line, actions on a second */
+  .tc-header { padding: 12px 0 10px !important; gap: 8px 10px !important; }
+  .tc-brand-text { display: none; }
+  .tc-actions { display: contents !important; }
+  .tc-who { order: 1; flex: 1 0 calc(100% - 120px); text-align: left !important; }
+  .tc-avatar { order: 2; width: 38px !important; height: 38px !important; }
+  .tc-actions > :not(.tc-who):not(.tc-avatar) { order: 3; }
+}

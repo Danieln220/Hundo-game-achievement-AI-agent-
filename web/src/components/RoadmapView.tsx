@@ -204,8 +204,8 @@ export default function RoadmapView({ steamId, library, initialGame, onClose }: 
                     <div key={i} style={{ borderTop: `1px solid ${C.edge}` }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 4px" }}>
                         <input type="checkbox" className="rm-check" checked={done} onChange={() => toggleCheck(tk(a))} />
-                        <button onClick={() => flip(expanded, a.name, setExpanded)} style={{ flex: 1, minWidth: 0, textAlign: "left", background: "none", border: "none", cursor: "pointer", color: done ? C.inkFaint : C.ink, fontFamily: FONT_HEAD, fontWeight: 500, fontSize: 13.5, textDecoration: done ? "line-through" : "none", display: "flex", alignItems: "center", gap: 7 }}>
-                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{a.name}</span>
+                        <button onClick={() => flip(expanded, a.name, setExpanded)} style={{ flex: 1, minWidth: 0, padding: "12px 0", textAlign: "left", background: "none", border: "none", cursor: "pointer", color: done ? C.inkFaint : C.ink, fontFamily: FONT_HEAD, fontWeight: 500, fontSize: 13.5, textDecoration: done ? "line-through" : "none", display: "flex", alignItems: "center", flexWrap: "wrap", gap: 7, lineHeight: 1.3 }}>
+                          <span style={{ overflowWrap: "anywhere" }}>{a.name}</span>
                           {a.hidden && <span style={{ fontFamily: FONT_MONO, fontSize: 9.5, color: C.inkFaint, border: `1px solid ${C.edge}`, borderRadius: 999, padding: "0 6px", flex: "none" }}>🔒 hidden</span>}
                           {a.missable && <span style={{ fontFamily: FONT_MONO, fontSize: 9.5, color: C.gold, border: `1px solid ${C.goldLo}`, borderRadius: 999, padding: "0 6px", flex: "none" }}>⚠ missable</span>}
                         </button>
@@ -268,16 +268,17 @@ export default function RoadmapView({ steamId, library, initialGame, onClose }: 
 function Header({ title, sub, onClose }: { title: string; sub: string; onClose: () => void }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 14, padding: "20px 2px 16px", borderBottom: `1px solid ${C.edge}` }}>
-      <button onClick={onClose} style={{ background: "transparent", border: `1px solid ${C.edge}`, color: C.inkDim, borderRadius: 9, padding: "7px 12px", cursor: "pointer", fontFamily: FONT_HEAD, fontSize: 13 }}>← Back</button>
+      <button onClick={onClose} style={{ flex: "none", background: "transparent", border: `1px solid ${C.edge}`, color: C.inkDim, borderRadius: 9, padding: "7px 12px", cursor: "pointer", fontFamily: FONT_HEAD, fontSize: 13 }}>← Back</button>
       <div>
-        <h1 style={{ margin: 0, fontFamily: FONT_HEAD, fontSize: 22, fontWeight: 700 }}>🗺️ {title}</h1>
+        <h1 style={{ margin: 0, fontFamily: FONT_HEAD, fontSize: "clamp(17px, 5vw, 22px)", fontWeight: 700, overflowWrap: "anywhere" }}>🗺️ {title}</h1>
         {sub && <div style={{ fontFamily: FONT_MONO, fontSize: 12, color: C.inkDim, marginTop: 2 }}>{sub}</div>}
       </div>
     </div>
   );
 }
 
-const wrap: React.CSSProperties = { maxWidth: 1040, margin: "0 auto", padding: "0 32px 110px", width: "100%" };
+// Side + bottom padding come from the surrounding .tc-page (24.15 — it was doubled: ~250 px wide on a phone).
+const wrap: React.CSSProperties = { maxWidth: 1040, margin: "0 auto", width: "100%" };
 const input: React.CSSProperties = { flex: 1, background: C.case, color: C.ink, border: `1px solid ${C.edge}`, borderRadius: 10, padding: "11px 14px", fontSize: 14, fontFamily: "'Inter',sans-serif", outline: "none" };
 const goBtn: React.CSSProperties = { background: `linear-gradient(180deg,${C.gold},#c9991f)`, color: "#1a1303", border: "none", borderRadius: 10, padding: "11px 18px", fontFamily: FONT_HEAD, fontWeight: 700, cursor: "pointer" };
 const gameCard: React.CSSProperties = { background: "linear-gradient(180deg,#12151f,#0e111a)", border: `1px solid ${C.edge}`, borderRadius: 14, overflow: "hidden" };

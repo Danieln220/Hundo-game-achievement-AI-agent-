@@ -170,7 +170,7 @@ export default function TrophyCase({ session, onSignOut, initialQuestion }: { se
 
   if (roadmapOpen) {
     return (
-      <div style={{ maxWidth: 1320, margin: "0 auto", padding: "0 32px 110px" }}>
+      <div className="tc-page">
         <RoadmapView steamId={session.steam_id} library={lib.games} initialGame={roadmapGame || undefined} onClose={() => setRoadmapOpen(false)} />
       </div>
     );
@@ -181,9 +181,9 @@ export default function TrophyCase({ session, onSignOut, initialQuestion }: { se
   const tileCap: React.CSSProperties = { fontSize: 10, color: C.inkDim, textTransform: "uppercase", letterSpacing: ".6px", marginTop: 2 };
 
   return (
-    <div style={{ maxWidth: 1320, margin: "0 auto", padding: "0 32px 110px" }}>
+    <div className="tc-page">
       {/* HEADER */}
-      <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12, padding: "20px 2px 16px", borderBottom: `1px solid ${C.edge}` }}>
+      <header className="tc-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12, padding: "20px 2px 16px", borderBottom: `1px solid ${C.edge}` }}>
         <div style={{ display: "flex", alignItems: "center", gap: 13 }}>
           <span style={{ width: 42, height: 42, display: "grid", placeItems: "center", background: "linear-gradient(180deg,#1a1f2e,#12151f)", border: `1px solid ${C.edge}`, borderRadius: 11, position: "relative" }}>
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
@@ -192,12 +192,12 @@ export default function TrophyCase({ session, onSignOut, initialQuestion }: { se
             </svg>
             <span style={{ position: "absolute", fontFamily: FONT_HEAD, fontWeight: 700, fontSize: 11, color: C.gold }}>H</span>
           </span>
-          <div>
+          <div className="tc-brand-text">
             <h1 style={{ margin: 0, fontFamily: FONT_HEAD, fontSize: 21, fontWeight: 700 }}>Hundo</h1>
             <span style={{ display: "block", fontFamily: FONT_MONO, fontSize: 11, letterSpacing: "1.6px", textTransform: "uppercase", color: C.gold, fontWeight: 600 }}>Achievement coach</span>
           </div>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 11, flexWrap: "wrap", justifyContent: "flex-end", minWidth: 0 }}>
+        <div className="tc-actions" style={{ display: "flex", alignItems: "center", gap: 11, flexWrap: "wrap", justifyContent: "flex-end", minWidth: 0 }}>
           {(updatedAgo || refreshing) && (
             <span
               title={refreshErr || (refreshing ? "Rebuilding from Steam in the background" : "When this snapshot was built from Steam")}
@@ -217,11 +217,11 @@ export default function TrophyCase({ session, onSignOut, initialQuestion }: { se
           )}
           <Feedback page={view} steamId={session.steam_id} style={{ background: "transparent", color: C.gold, border: `1px solid ${C.edge}`, borderRadius: 9, padding: "7px 12px", cursor: "pointer", fontSize: 12.5, fontFamily: FONT_HEAD }} />
           <button onClick={onSignOut} style={{ background: "transparent", color: C.inkDim, border: `1px solid ${C.edge}`, borderRadius: 9, padding: "7px 12px", cursor: "pointer", fontSize: 12.5, fontFamily: FONT_HEAD }}>{session.steam_id === DEMO_PROFILE ? "Exit demo" : "Sign out"}</button>
-          <div style={{ textAlign: "right", minWidth: 0 }}>
+          <div className="tc-who" style={{ textAlign: "right", minWidth: 0 }}>
             <div style={{ fontFamily: FONT_HEAD, fontSize: 15, fontWeight: 600 }}>{p.name}</div>
             <div style={{ fontFamily: FONT_MONO, fontSize: 11, color: C.inkDim }}>{p.gamesTotal} games · {p.unlocked.toLocaleString()} unlocks</div>
           </div>
-          {p.avatar && <img src={p.avatar} alt="" style={{ width: 46, height: 46, borderRadius: 11, objectFit: "cover", border: `1px solid ${C.edgeLit}`, boxShadow: `0 0 0 3px ${C.void}, 0 0 0 4px rgba(232,179,57,.15)` }} />}
+          {p.avatar && <img className="tc-avatar" src={p.avatar} alt="" style={{ width: 46, height: 46, borderRadius: 11, objectFit: "cover", border: `1px solid ${C.edgeLit}`, boxShadow: `0 0 0 3px ${C.void}, 0 0 0 4px rgba(232,179,57,.15)` }} />}
         </div>
       </header>
 

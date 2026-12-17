@@ -6,6 +6,9 @@ import ProgressSteps from "./ProgressSteps";
 import SuggestionChips from "./SuggestionChips";
 import { followupsFor } from "../followups";
 
+// Touch screens have no Shift+Enter — show that hint only with a mouse/trackpad (24.15).
+const FINE_POINTER = typeof window !== "undefined" && !!window.matchMedia?.("(pointer: fine)").matches;
+
 interface UserMsg {
   role: "user";
   text: string;
@@ -312,7 +315,7 @@ export default function Chat({
           placeholder={
             busy
               ? "Type your next question — it'll send when the current one finishes…"
-              : "Ask about your achievements…  (Shift+Enter for a new line)"
+              : FINE_POINTER ? "Ask about your achievements…  (Shift+Enter for a new line)" : "Ask about your achievements…"
           }
           rows={1}
         />

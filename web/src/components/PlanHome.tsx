@@ -186,8 +186,8 @@ export default function PlanHome({ lib, steamId, onRoadmap, onAsk, onCard, onGam
               <span style={{ ...label, marginBottom: 8 }}>Where you stalled</span>
               {stalled.map(({ g }) => (
                 <div key={g.app} style={{ display: "flex", alignItems: "center", gap: 12, padding: "9px 0", borderTop: "1px solid rgba(255,255,255,.05)" }}>
-                  <button onClick={() => onGame(g)} style={{ flex: 1, minWidth: 0, background: "none", border: "none", padding: 0, textAlign: "left", cursor: "pointer", fontFamily: FONT_HEAD, fontWeight: 600, fontSize: 14, color: C.ink, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{g.game}</button>
-                  <span style={{ width: 52, height: 6, flex: "none", borderRadius: 3, background: C.case2, overflow: "hidden" }}><span style={{ display: "block", height: "100%", width: `${g.pct.toFixed(1)}%`, background: C.gold }} /></span>
+                  <button onClick={() => onGame(g)} style={{ flex: 1, minWidth: 0, background: "none", border: "none", padding: 0, textAlign: "left", cursor: "pointer", fontFamily: FONT_HEAD, fontWeight: 600, fontSize: 14, color: C.ink, overflowWrap: "anywhere", lineHeight: 1.3, minHeight: 32 }}>{g.game}</button>
+                  <span className="stall-bar" style={{ width: 52, height: 6, flex: "none", borderRadius: 3, background: C.case2, overflow: "hidden" }}><span style={{ display: "block", height: "100%", width: `${g.pct.toFixed(1)}%`, background: C.gold }} /></span>
                   <span style={{ fontFamily: FONT_MONO, fontSize: 11.5, color: "#a9b2c6", width: 44, textAlign: "right", flex: "none" }}>{g.pct.toFixed(1)}%</span>
                   <button onClick={() => onRoadmap(g.game)} style={{ ...ghostBtn, padding: "5px 9px", fontSize: 11.5, background: C.case2 }}>Roadmap</button>
                 </div>
