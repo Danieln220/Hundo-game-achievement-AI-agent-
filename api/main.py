@@ -853,7 +853,9 @@ def session_refresh(req: "RefreshReq"):
     if not has_snapshot(steam_id):
         raise HTTPException(status_code=404, detail="No snapshot yet — load the profile first.")
     started = _refresh_in_background(steam_id)
-    return {"status": "refreshing" if started else "already_building", "steam_id": steam_id}
+    # Echo the ALIAS for the demo — its real id must never reach the browser (24.15).
+    return {"status": "refreshing" if started else "already_building",
+            "steam_id": DEMO_ALIAS if is_demo(req.steam_id) else steam_id}
 
 
 def _library_snap(steam_id: str) -> Path:

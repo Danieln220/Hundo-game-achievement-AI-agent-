@@ -316,6 +316,14 @@ m._log_ask("76561190000000031", False, "q?", "fastpath:x", 5)
 check("funnel: demo questions log as 'demo', own questions as the real id",
       [a[0] for a in _logged] == ["demo", "76561190000000031"], _logged)
 
+# 24.15: /session/refresh on the demo echoed the demo's REAL steam_id (live leak)
+_saved_demo, _saved_rib = m.DEMO_STEAM_ID, m._refresh_in_background
+m.DEMO_STEAM_ID, m.has_snapshot, m._refresh_in_background = "76561190000000099", (lambda s: True), (lambda s: True)
+r = c.post("/session/refresh", json={"steam_id": "demo"}, headers={"X-Forwarded-For": ip()})
+check("refresh: demo answers with the alias, never the real id",
+      r.status_code == 200 and r.json().get("steam_id") == "demo" and "76561190000000099" not in r.text, r.text[:120])
+m.DEMO_STEAM_ID, m._refresh_in_background = _saved_demo, _saved_rib
+
 (m.has_snapshot, m.ensure_snapshot, m.resolve_steam_id, m.is_private_owned_payload, m._record_snapshot_meta,
  m._sweep_charts, m._sweep_snapshots, m._BUILD_POOL, m.db.get_snapshot, m.db.upsert_snapshot,
  m.db.upsert_user, m.steam_client.get_owned_games, m.ensure_library) = _saved_fns.values()
