@@ -767,9 +767,17 @@ def _build_with_lock(steam_id: str, progress_cb=None, owned: dict | None = None)
         # past the TTL and another build took over) we stop instead of racing it
         # — two builds writing the same files is how half-built snapshots happen.
         lost = False
+        last = 0.0
 
         def hb(done: int, total: int) -> None:
-            nonlocal lost
+            nonlocal lost, last
+            # At most one tick a second (the last always passes): a tick = 2 Redis
+            # round trips (~0.22 s each from the VPS). Per-call ticks throttled a
+            # 6,000-call build to the reader's pace: 56 min instead of ~2 (24.16).
+            now = time.monotonic()
+            if done < total and now - last < 1:
+                return
+            last = now
             if not lost and not cache.refresh_lock(lock_key, SNAPSHOT_LOCK_TTL, token):
                 lost = True
                 raise LockLostError(

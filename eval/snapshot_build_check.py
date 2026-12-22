@@ -499,6 +499,22 @@ check("big builds run one at a time; the queued one heartbeats",
       big_peak == 1 and (0, 0) in beats, f"peak={big_peak} beats={beats[:3]}")
 check("small builds don't wait for each other", peak[0] == 2, f"peak={peak[0]}")
 
+# 24.16: each heartbeat = 2 Redis round trips (~0.22 s from the VPS). One per Steam
+# call throttled a 6,000-call build to 56 min. Ticks are now ≤1/s; the last passes.
+refreshes, seen = [], []
+real_run, real_refresh = S._run_build_process, cache.refresh_lock
+def burst(sid, progress_cb=None, owned=None):
+    for d in range(1, 6001):
+        progress_cb(d, 6000)
+S._run_build_process = burst
+cache.refresh_lock = lambda *a, **k: refreshes.append(1) or True
+try:
+    S._build_with_lock("76561190000000016", progress_cb=lambda d, t: seen.append(d))
+finally:
+    S._run_build_process, cache.refresh_lock = real_run, real_refresh
+check("heartbeat is throttled (6,000 ticks -> a handful of Redis calls), last tick passes",
+      len(refreshes) <= 3 and seen[-1] == 6000, f"refreshes={len(refreshes)} last={seen[-1:]}")
+
 print()
 p, t = sum(_results), len(_results)
 print(f"  {p} passed, {t - p} failed")

@@ -27,6 +27,10 @@ ENV MALLOC_ARENA_MAX=2
 # 8 concurrent /library/cards: 207 → 87 MB (24.7b-2, measured in this image).
 ENV MALLOC_MMAP_THRESHOLD_=131072
 
+# Unbuffered stdout: build-child lines relayed by the API reached docker logs
+# in late 8 KB bursts (wrong timestamps, last lines missing) — 24.16.
+ENV PYTHONUNBUFFERED=1
+
 # Render injects $PORT; default to 8000 for local `docker run`.
 ENV PORT=8000
 EXPOSE 8000
