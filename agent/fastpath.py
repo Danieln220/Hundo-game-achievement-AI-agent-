@@ -26,7 +26,7 @@ from config import STEAM_ID
 from data_layer.frames import merged
 from data_layer.library import merged_view
 from data_layer.snapshot import load_frames
-from .graph import _match_owned_game, _pct
+from .graph import _match_owned_game, _pct, _played_locked
 
 # Anything here means "not a simple lookup" — comparisons, guides, plans, time
 # estimates, follow-ups, and bare pronouns that need conversation history.
@@ -228,8 +228,14 @@ def _easy_wins(q, ctx):
     if not ok:
         return None
     locked = ctx["m"][~ctx["m"]["achieved"] & ctx["m"]["rarity_pct"].notna()]
-    if appid is not None:
+    note = ""
+    if appid is not None:                      # a named game: the user chose it, played or not
         locked = locked[locked["appid"] == appid]
+    elif not locked.empty:
+        pool = _played_locked(locked, ctx["games"], ctx["per"])
+        if pool is locked:                     # nothing played yet → whole library, said so
+            note = "\n\n_None of your games have an unlock or 2+ hours yet, so these come from your whole library._"
+        locked = pool
     if locked.empty:
         return None
     # Some games reuse one name for several achievements, told apart only by trailing
@@ -239,7 +245,7 @@ def _easy_wins(q, ctx):
     lines = [f"- **{r.nm}** ({_p(r.rarity_pct)} of players have it) — {_g(ctx, r.appid)}"
              for r in rows.itertuples(index=False)]
     where = f" in **{_g(ctx, appid)}**" if appid is not None else ""
-    return f"Easiest achievements you're still missing{where}:\n" + "\n".join(lines)
+    return f"Easiest achievements you're still missing{where}:\n" + "\n".join(lines) + note
 
 
 def _most_played(q, ctx):

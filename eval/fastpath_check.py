@@ -153,6 +153,31 @@ def main() -> None:
     misses("break down my total achievements")
     misses("chart my overall completion")
 
+    # ── 24.17: easy wins only from PLAYED games (≥1 unlock or ≥2 h) ─────────────
+    import pandas as pd
+    from agent.fastpath import _build_ctx, _easy_wins
+    from agent.graph import _audit_metrics
+
+    def tiny(game_rows, ach_rows, unlocked):
+        g = pd.DataFrame(game_rows, columns=["appid", "name", "playtime"]).astype({"appid": "int64", "playtime": "int64"})
+        a = pd.DataFrame([(ap, n, n, "", r, False) for ap, n, r in ach_rows],
+                         columns=["appid", "api_name", "display_name", "description", "rarity_pct", "hidden"])
+        u = pd.DataFrame([(ap, n, n in unlocked, 1700000000 if n in unlocked else 0) for ap, n, _ in ach_rows],
+                         columns=["appid", "api_name", "achieved", "unlock_time"])
+        return {"games": g, "achievements": a, "player_unlocks": u}
+
+    played = tiny([(1, "Played Game", 300), (2, "Untouched Game", 0), (3, "Idled Game", 60)],
+                  [(1, "Got It", 10.0), (1, "Played Easy", 50.0), (2, "Launch Untouched", 99.0),
+                   (3, "Launch Idled", 95.0)], {"Got It"})
+    ans = _easy_wins("easiest achievements", _build_ctx(played)) or ""
+    check("easy wins skip unplayed + <2 h games", "Played Easy" in ans and "Untouched" not in ans
+          and "Idled" not in ans and "whole library" not in ans, ans)
+    names = [w["name"] for w in _audit_metrics(played)["easy_wins"]]
+    check("audit easy wins skip unplayed games", names == ["Played Easy"], str(names))
+    fresh = tiny([(2, "Untouched Game", 0)], [(2, "Launch Untouched", 99.0)], set())
+    ans = _easy_wins("easiest achievements", _build_ctx(fresh)) or ""
+    check("nothing played -> whole library, and says so", "Launch Untouched" in ans and "whole library" in ans, ans)
+
     # ── speed ────────────────────────────────────────────────────────────────
     t0 = time.perf_counter()
     fast_answer("What's my rarest achievement?")

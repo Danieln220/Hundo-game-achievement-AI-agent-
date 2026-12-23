@@ -84,7 +84,10 @@ CRITICAL pattern — "games with progress" = games with AT LEAST ONE achievement
 
 Common analysis patterns:
 - "closest to 100%" / "almost done": rank by completion %, but EXCLUDE games already at 100%.
-- "easiest achievements I haven't unlocked" / "easy wins": achievements NOT unlocked, sort rarity_pct DESC.
+- "easiest achievements I haven't unlocked" / "easy wins" / "quick" / "low-effort" / "most common ones I'm
+  missing": achievements NOT unlocked, sort rarity_pct DESC.
+  With no game named, ONLY from games the player has played: appid with >=1 unlock OR playtime >= 120
+  (if none qualify, use all games). Unplayed games only when the user asks to include them.
 - "stuck"/"overlooked": played game, HIGH rarity_pct achievements the player has NOT unlocked.
 - "how many away from completing X": total achievements in the game minus unlocked count.
 - "what to play next": among games with progress but <100%, fewest achievements remaining.
@@ -1530,6 +1533,21 @@ ONE warm, encouraging opening sentence for an audit report (no stats dumps, no l
 human framing of where the player is at). Recent 2026 dates are valid, not errors."""
 
 
+# "Easy wins" only from games the player has PLAYED (24.17, user feedback): an untouched
+# game's "Launch the game" isn't a win. Played = ≥1 unlock or ≥2 h. The bar is high
+# because card idlers put 2–4 h on games they never really played; an unlock is proof.
+PLAYED_MIN_MINUTES = 120
+
+
+def _played_locked(locked: pd.DataFrame, games: pd.DataFrame, per: pd.DataFrame) -> pd.DataFrame:
+    """`locked` cut to played games; unchanged when none qualify (a new account)."""
+    played = set(per.loc[per["unlocked"] > 0, "appid"])
+    if "playtime" in games.columns:
+        played |= set(games.loc[games["playtime"] >= PLAYED_MIN_MINUTES, "appid"])
+    cut = locked[locked["appid"].isin(played)]
+    return locked if cut.empty else cut
+
+
 def _audit_metrics(frames: dict[str, pd.DataFrame], steam_id: Optional[str] = None) -> dict:
     """Compute the full audit battery deterministically (22.2). These metrics are
     FIXED, so pure pandas beats LLM code-gen: instant, and it cannot crash the
@@ -1566,7 +1584,7 @@ def _audit_metrics(frames: dict[str, pd.DataFrame], steam_id: Optional[str] = No
         data["rarest"] = {"name": str(r["display_name"]), "rarity_pct": float(r["rarity_pct"]),
                           "game": gname.get(r["appid"], str(r["appid"]))}
 
-    locked = merged[~merged["achieved"] & merged["rarity_pct"].notna()]
+    locked = _played_locked(merged[~merged["achieved"] & merged["rarity_pct"].notna()], games, per)
     data["easy_wins"] = [   # one per name+game, trimmed: some games repeat a name with trailing whitespace
         {"name": row.nm, "rarity_pct": float(row.rarity_pct),
          "game": gname.get(row.appid, str(row.appid))}
