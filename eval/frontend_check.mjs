@@ -21,6 +21,7 @@ writeFileSync(entry, `
 export { safeUrl } from "${process.cwd()}/web/src/safeUrl";
 export { askStream, apiError, ApiError, isWaking, isPrivateProfile } from "${process.cwd()}/web/src/api";
 export { tickKeys } from "${process.cwd()}/web/src/ticks";
+export { pickNext, stalledGames, saveHidden } from "${process.cwd()}/web/src/hidden";
 `);
 const out = join(dir, "bundle.mjs");
 await build({
@@ -28,7 +29,8 @@ await build({
   define: { "import.meta.env.VITE_API_URL": '"http://api.test"' },
   logLevel: "silent",
 });
-const { safeUrl, askStream, apiError, ApiError, isPrivateProfile, tickKeys } = await import("file://" + out);
+const { safeUrl, askStream, apiError, ApiError, isPrivateProfile, tickKeys, pickNext, stalledGames, saveHidden } =
+  await import("file://" + out);
 
 // ── (e) safeUrl ──────────────────────────────────────────────────────────────
 globalThis.window = { location: { origin: "https://hundoai.vercel.app" } };
@@ -115,6 +117,27 @@ check("private: other failures stay plain errors",
   check("ticks: the rarer-first twin keeps the plain name (old saved ticks still match)",
         kp(plan[2]) === "Champ" && kp(plan[0]) === "Champ#2" && kp(plan[1]) === "Solo");
   check("ticks: Next up and the roadmap number twins the same way", kr(road[2]) === "Champ" && kr(road[1]) === "Champ#2");
+}
+
+// ── 24.18 hidden games ───────────────────────────────────────────────────────
+{
+  const g = (app, pct, unlocked) => ({ game: `G${app}`, app, pct, unlocked, total: 10, avg: 0, play: 0 });
+  const games = [g(1, 90, 9), g(2, 70, 7), g(3, 100, 10), g(4, 0, 0), g(5, 40, 4)];
+  check("hidden: next-up replacement = closest unfinished, not hidden", pickNext(games, new Set([1]))?.app === 2);
+  check("hidden: finished / untouched games are never the next-up", pickNext([g(3, 100, 10), g(4, 0, 0)], new Set()) === null);
+  check("hidden: everything hidden → no next-up", pickNext(games, new Set([1, 2, 5])) === null);
+  const st = stalledGames(games, new Set([2]), 6).map((x) => x.app);
+  check("hidden: stalled list skips hidden, keeps the server's order (most unlocks first)",
+        JSON.stringify(st) === "[1,5]", JSON.stringify(st));
+  const store = {};
+  globalThis.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); } };
+  saveHidden("76561190000000001", [{ app: 570, reason: "dead" }, { app: 10, reason: "skip" }]);
+  let sent = null;
+  globalThis.fetch = async (_u, init) => { sent = JSON.parse(init.body); return sseResponse([frame("result", { answer: "a" })]); };
+  await askStream("q", "76561190000000001", [], () => {});
+  check("hidden: questions carry the hidden appids", JSON.stringify(sent?.hidden) === "[570,10]", JSON.stringify(sent));
+  await askStream("q", "76561190000000002", [], () => {});
+  check("hidden: another profile's list isn't sent", JSON.stringify(sent?.hidden) === "[]", JSON.stringify(sent?.hidden));
 }
 
 const passed = results.filter(Boolean).length;

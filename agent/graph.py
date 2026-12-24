@@ -55,6 +55,7 @@ class AgentState(TypedDict, total=False):
     done: bool
     _token_sink: Optional[object]      # run-only callable(token) for live answer streaming
     memory: Optional[str]              # cross-session per-user memory summary (API path only)
+    hidden: Optional[dict]             # {appid: name} the player hid in the app (24.18) — never suggest
     # How a roadmap's dataset was produced: "deterministic" (pandas over the
     # snapshot) or "codegen" (Pro call + sandbox). Shown in the reasoning trace.
     method: Optional[str]
@@ -364,12 +365,21 @@ def _format_history(state: AgentState, limit: int = 4) -> str:
 def _memory_line(state: AgentState) -> str:
     """Render the cross-session user memory for prompt injection (API path only)."""
     mem = (state.get("memory") or "").strip()
-    if not mem:
-        return ""
-    return (
-        "What you remember about THIS user (use it to tailor the answer and resolve "
-        f"vague references like 'my usual game'; don't over-apply it):\n{mem}\n\n"
-    )
+    out = ""
+    if mem:
+        out = (
+            "What you remember about THIS user (use it to tailor the answer and resolve "
+            f"vague references like 'my usual game'; don't over-apply it):\n{mem}\n\n"
+        )
+    hidden = state.get("hidden") or {}
+    if hidden:
+        names = "; ".join(sorted(str(n) for n in hidden.values())[:100])
+        out += (
+            "Games the player HID (dead servers or not interested; appid in "
+            f"{sorted(hidden)[:100]}): {names}. Never suggest these games or their achievements "
+            "(exclude those appids from any pick, list or plan) unless the question names one.\n\n"
+        )
+    return out
 
 
 _COLUMN_NOTES: dict[str, dict[str, str]] = {
@@ -1548,7 +1558,8 @@ def _played_locked(locked: pd.DataFrame, games: pd.DataFrame, per: pd.DataFrame)
     return locked if cut.empty else cut
 
 
-def _audit_metrics(frames: dict[str, pd.DataFrame], steam_id: Optional[str] = None) -> dict:
+def _audit_metrics(frames: dict[str, pd.DataFrame], steam_id: Optional[str] = None,
+                   hidden=()) -> dict:
     """Compute the full audit battery deterministically (22.2). These metrics are
     FIXED, so pure pandas beats LLM code-gen: instant, and it cannot crash the
     sandbox or return bad JSON. Keys and shapes match the old _AUDIT_GROUPS
@@ -1568,6 +1579,10 @@ def _audit_metrics(frames: dict[str, pd.DataFrame], steam_id: Optional[str] = No
         total=("achieved", "size"), unlocked=("achieved", "sum")).reset_index()
     per["pct"] = per["unlocked"] / per["total"] * 100
     started = per[per["unlocked"] > 0]
+    # Picks (easy wins / abandoned / focus) skip games the player hid (24.18); the
+    # totals and the completion table still count every game.
+    hide = set(hidden or ())
+    pick = started[~started["appid"].isin(hide)]
 
     data: dict = {
         "total_unlocked": total_unlocked,
@@ -1584,7 +1599,8 @@ def _audit_metrics(frames: dict[str, pd.DataFrame], steam_id: Optional[str] = No
         data["rarest"] = {"name": str(r["display_name"]), "rarity_pct": float(r["rarity_pct"]),
                           "game": gname.get(r["appid"], str(r["appid"]))}
 
-    locked = _played_locked(merged[~merged["achieved"] & merged["rarity_pct"].notna()], games, per)
+    locked = merged[~merged["achieved"] & merged["rarity_pct"].notna() & ~merged["appid"].isin(hide)]
+    locked = _played_locked(locked, games, per)
     data["easy_wins"] = [   # one per name+game, trimmed: some games repeat a name with trailing whitespace
         {"name": row.nm, "rarity_pct": float(row.rarity_pct),
          "game": gname.get(row.appid, str(row.appid))}
@@ -1596,10 +1612,10 @@ def _audit_metrics(frames: dict[str, pd.DataFrame], steam_id: Optional[str] = No
     data["abandoned"] = [
         {"game": gname.get(row.appid, str(row.appid)), "pct": float(row.pct),
          "remaining": int(row.total - row.unlocked)}
-        for row in started[started["pct"] < 10].sort_values("pct").head(5).itertuples(index=False)
+        for row in pick[pick["pct"] < 10].sort_values("pct").head(5).itertuples(index=False)
     ]
 
-    inprog = started[started["pct"] < 100]
+    inprog = pick[pick["pct"] < 100]
     if not inprog.empty:
         f = inprog.assign(remaining=inprog["total"] - inprog["unlocked"]).sort_values("remaining").iloc[0]
         data["focus"] = {"game": gname.get(f["appid"], str(f["appid"])),
@@ -1629,7 +1645,7 @@ def audit_node(state: AgentState, frames: dict[str, pd.DataFrame]) -> AgentState
     value: the one-sentence narrative intro. (Open-ended questions keep the
     agent-writes-the-code design on the analysis route.)"""
     try:
-        data = _audit_metrics(frames, state.get("steam_id"))
+        data = _audit_metrics(frames, state.get("steam_id"), (state.get("hidden") or {}).keys())
     except Exception as exc:
         print(f"[audit] metric computation failed: {exc}")
         data = {}

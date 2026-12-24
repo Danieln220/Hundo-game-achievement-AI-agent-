@@ -49,7 +49,7 @@ _p = _pct   # shared with the audit/roadmap (graph.py)
 _M_COLS = ["appid", "display_name", "rarity_pct", "hidden", "achieved", "unlock_time"]
 
 
-def _build_ctx(frames: dict, steam_id: Optional[str] = None) -> dict:
+def _build_ctx(frames: dict, steam_id: Optional[str] = None, hidden=()) -> dict:
     games = frames["games"]
     # The precomputed join (cards.arrow, mapped) when there is one; else join here.
     # Only the columns the shapes read: every row filter below copies what it keeps.
@@ -59,7 +59,13 @@ def _build_ctx(frames: dict, steam_id: Optional[str] = None) -> dict:
                                  unlocked=("achieved", "sum")).reset_index()
     per["pct"] = per["unlocked"] / per["total"] * 100
     gname = dict(zip(games["appid"], games["name"].astype(str)))
-    return {"games": games, "m": m, "per": per, "gname": gname}
+    return {"games": games, "m": m, "per": per, "gname": gname, "hidden": set(hidden or ())}
+
+
+def _shown(df, ctx):
+    """Rows of games the player didn't hide (24.18). Only the PICKS use this —
+    totals and per-game lookups still count every game."""
+    return df[~df["appid"].isin(ctx["hidden"])] if ctx["hidden"] else df
 
 
 def _scope(q: str, ctx: dict):
@@ -197,7 +203,7 @@ def _perfect(q, ctx):
 
 
 def _closest(q, ctx):
-    per = ctx["per"]
+    per = _shown(ctx["per"], ctx)
     cand = per[(per["unlocked"] > 0) & (per["pct"] < 100)].sort_values("pct", ascending=False).head(3)
     if cand.empty:
         return None
@@ -207,7 +213,7 @@ def _closest(q, ctx):
 
 
 def _next_target(q, ctx):
-    per = ctx["per"]
+    per = _shown(ctx["per"], ctx)
     cand = per[(per["unlocked"] > 0) & (per["pct"] < 100)].copy()
     if cand.empty:
         return None
@@ -232,6 +238,7 @@ def _easy_wins(q, ctx):
     if appid is not None:                      # a named game: the user chose it, played or not
         locked = locked[locked["appid"] == appid]
     elif not locked.empty:
+        locked = _shown(locked, ctx)
         pool = _played_locked(locked, ctx["games"], ctx["per"])
         if pool is locked:                     # nothing played yet → whole library, said so
             note = "\n\n_None of your games have an unlock or 2+ hours yet, so these come from your whole library._"
@@ -292,7 +299,7 @@ def _started_count(q, ctx):
 
 
 def _stalled(q, ctx):
-    per = ctx["per"]
+    per = _shown(ctx["per"], ctx)
     rows = per[(per["unlocked"] > 0) & (per["pct"] < 10)].sort_values("pct").head(5)
     if rows.empty:
         return "No stalled games — everything you've started is past 10% completion."
@@ -394,7 +401,8 @@ _SHAPES: list[tuple[str, re.Pattern, Optional[re.Pattern], Callable]] = [
 ]
 
 
-def fast_answer(question: str, steam_id: Optional[str] = None) -> Optional[dict]:
+def fast_answer(question: str, steam_id: Optional[str] = None,
+                hidden: Optional[list[int]] = None) -> Optional[dict]:
     """Answer a common question shape straight from the snapshot, or return None
     to fall through to the full agent. Never raises."""
     q = (question or "").strip()
@@ -408,7 +416,7 @@ def fast_answer(question: str, steam_id: Optional[str] = None) -> Optional[dict]
         frames = load_frames(sid)
         if not frames or all(df.empty for df in frames.values()):
             return None
-        ctx = _build_ctx(frames, sid)
+        ctx = _build_ctx(frames, sid, hidden)
         for key, include, exclude, fn in _SHAPES:
             if include.search(q) and not (exclude and exclude.search(q)):
                 ans = fn(q, ctx)

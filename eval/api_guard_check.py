@@ -411,11 +411,11 @@ check("a shared key only ever stores a how-to", m._answer_cache_get(kX) is None)
 # end to end: the second user's click never reaches the agent
 _saved_ask = dict(run=m.run, fast=m.fast_answer, log=m.db.log_query)
 _runs = []
-def _fake_run(q, steam_id=None, history=None, with_insight=False, memory=None):
+def _fake_run(q, steam_id=None, history=None, with_insight=False, memory=None, hidden=None):
     _runs.append(steam_id)
     return {"route": "howto", "answer": "Collect the balls.", "sources": SRC, "plan": "p",
             "done": True, "question": q, "steam_id": steam_id, "memory": memory}
-m.run, m.fast_answer, m.db.log_query = _fake_run, (lambda q, s: None), (lambda *a, **kw: None)
+m.run, m.fast_answer, m.db.log_query = _fake_run, (lambda q, s, h=None: None), (lambda *a, **kw: None)
 Q2 = 'How do I unlock "Wish Granted" in Dragon Ball Z: Kakarot?'
 r1 = c.post("/ask", json={"question": Q2, "steam_id": A}, headers={"X-Forwarded-For": ip()}).json()
 r2 = c.post("/ask", json={"question": Q2, "steam_id": B}, headers={"X-Forwarded-For": ip()}).json()
@@ -432,16 +432,16 @@ m.run, m.fast_answer, m.db.log_query = _saved_ask["run"], _saved_ask["fast"], _s
 # per UTC day; at the cap new agent runs stop, fast-path answers keep working.
 _sv3 = dict(run=m.run, fast=m.fast_answer, log=m.db.log_query, key=m._spend_key, cap=m.LLM_DAILY_BUDGET_USD)
 _ran = []
-def _paid_run(q, steam_id=None, history=None, with_insight=False, memory=None):
+def _paid_run(q, steam_id=None, history=None, with_insight=False, memory=None, hidden=None):
     _ran.append(q)
     return {"answer": "ok", "route": "analysis", "done": True,
             "llm_usage": {"llm_calls": 1, "prompt_tokens": 1_000_000, "cache_hit_tokens": 250_000,
                           "completion_tokens": 100_000}}
-def _paid_stream(q, steam_id=None, history=None, with_insight=False, memory=None):
+def _paid_stream(q, steam_id=None, history=None, with_insight=False, memory=None, hidden=None):
     yield "result", _paid_run(q)
 _sv3["stream"] = m.run_stream
 m.run, m.run_stream, m.db.log_query = _paid_run, _paid_stream, (lambda *a, **kw: None)
-m.fast_answer = lambda q, s: ({"answer": "fast", "route": "fastpath:x", "done": True} if q == "FAST" else None)
+m.fast_answer = lambda q, s, h=None: ({"answer": "fast", "route": "fastpath:x", "done": True} if q == "FAST" else None)
 m._spend_key = lambda: "llm:spend:test-" + _RUN
 m.LLM_DAILY_BUDGET_USD = 1.5
 SA = "76561190000000021"
@@ -522,6 +522,53 @@ a = ip()
 codes = [_fb({"message": f"spam {i}"}, a).status_code for i in range(4)]
 check("feedback: 4th in a minute from one IP → 429", codes == [200, 200, 200, 429], codes)
 m.requests.post, m.FUNNEL_WEBHOOK_URL = _sv_post, _sv_hook
+
+# 24.18 hide-a-game: the hidden list reaches the fast path + agent, is trimmed (never
+# rejected), splits the answer cache, and /report/dead counts people without their id.
+_sv18 = dict(run=m.run, fast=m.fast_answer, log=m.db.log_query)
+_seen = []
+m.fast_answer = lambda q, s, h=None: (_seen.append(("fast", h)), None)[1]
+m.run = lambda q, steam_id=None, history=None, with_insight=False, memory=None, hidden=None: (
+    _seen.append(("run", hidden)), {"answer": "ok", "route": "analysis", "done": True})[1]
+m.db.log_query = lambda *a, **kw: None
+SH = "76561190000000031"
+r = c.post("/ask", json={"question": "hidden one", "steam_id": SH, "hidden": [570, 0, -3, 570, 2**40, 10]},
+           headers={"X-Forwarded-For": ip()})
+check("hidden: trimmed (positive, deduped, sorted) and passed to fast path AND agent",
+      r.status_code == 200 and _seen == [("fast", [10, 570]), ("run", [10, 570])], _seen)
+r = c.post("/ask", json={"question": "hidden two", "steam_id": SH, "hidden": list(range(1, 900))},
+           headers={"X-Forwarded-For": ip()})
+check("hidden: capped at 500", r.status_code == 200 and len(_seen[-1][1]) == 500, len(_seen[-1][1] or []))
+r = c.post("/ask", json={"question": "hidden three", "steam_id": SH, "hidden": []}, headers={"X-Forwarded-For": ip()})
+check("hidden: empty list → None", _seen[-1] == ("run", None), _seen[-1])
+r = c.post("/ask", json={"question": "x", "steam_id": SH, "hidden": "570"}, headers={"X-Forwarded-For": ip()})
+check("hidden: not a list → rejected", r.status_code == 422, r.status_code)
+m.run, m.fast_answer, m.db.log_query = _sv18["run"], _sv18["fast"], _sv18["log"]
+_k = lambda h: m._answer_cache_key(m.AskReq(question="easy wins?", steam_id=SID, hidden=h), "")
+check("hidden: list changes the answer-cache key, order doesn't", _k([1, 2]) != _k(None) and _k([2, 1]) == _k([1, 2])
+      and _k(None) == _k([]), (_k(None), _k([1, 2])))
+check("hidden: never echoed back to the browser", "hidden" not in m._serialize({"answer": "a", "hidden": {1: "x"}}))
+
+_reports = []
+_sv_rep = dict(save=m.db.save_dead_report, has=m.has_snapshot, load=m.load_frames)
+m.db.save_dead_report = lambda appid, reporter: _reports.append((appid, reporter)) or 201
+m.has_snapshot = lambda sid: True
+import pandas as _pd
+m.load_frames = lambda sid: {"games": _pd.DataFrame({"appid": [570, 730], "name": ["A", "B"]})}
+def _rep(appid, sid=SH, addr=None):
+    return c.post("/report/dead", json={"appid": appid, "steam_id": sid}, headers={"X-Forwarded-For": addr or ip()})
+check("report: game outside the library → 400, nothing saved", _rep(999).status_code == 400 and not _reports, _reports)
+check("report: bad steam_id → 400", _rep(570, "123").status_code == 400)
+r1, r2 = _rep(570), _rep(570)
+check("report: owned game → 200; same person twice = same reporter", r1.status_code == r2.status_code == 200
+      and len(_reports) == 2 and _reports[0] == _reports[1], _reports)
+_rep(570, "76561190000000032")
+check("report: a different person gets a different reporter", _reports[2][1] != _reports[0][1])
+check("report: no raw Steam ID stored", all(SH not in rep and "76561190000000032" not in rep for _, rep in _reports), _reports)
+a = ip()
+codes = [_rep(570, addr=a).status_code for _ in range(11)]
+check("report: 11th in a minute from one IP → 429", codes[:10] == [200] * 10 and codes[10] == 429, codes)
+m.db.save_dead_report, m.has_snapshot, m.load_frames = _sv_rep["save"], _sv_rep["has"], _sv_rep["load"]
 
 print(f"\n{'ALL PASSED' if not fails else f'{fails} FAILED'}")
 sys.exit(1 if fails else 0)

@@ -79,6 +79,16 @@ create table if not exists feedback (
   created_at timestamptz not null default now()
 );
 
+-- 24.18: "servers shut down" reports from the hide-game button. reporter = an HMAC
+-- of the reporting profile's id (counts distinct people; no raw Steam ID or IP).
+-- One row per person per game; 24.19 flags a game once enough people report it.
+create table if not exists dead_report (
+  appid      bigint not null,
+  reporter   text   not null,
+  created_at timestamptz not null default now(),
+  primary key (appid, reporter)
+);
+
 -- Lock the tables down. Supabase auto-exposes public-schema tables over its REST
 -- API (reachable with the public anon key); RLS ON + NO policies = default-deny
 -- for anon while our server's service_role key bypasses RLS and keeps full access.
@@ -87,6 +97,7 @@ alter table snapshot    enable row level security;
 alter table query_log   enable row level security;
 alter table user_memory enable row level security;
 alter table feedback    enable row level security;
+alter table dead_report enable row level security;
 """
 
 
@@ -216,6 +227,13 @@ def log_query(steam_id: str | None, question: str, route: str | None,
 def save_feedback(row: dict) -> int | None:
     """24.9: one feedback form submission. Returns the HTTP status (201 = saved)."""
     return _post("feedback", row)
+
+
+def save_dead_report(appid: int, reporter: str) -> int | None:
+    """24.18: one "servers shut down" report. A repeat by the same reporter is a
+    no-op (upsert on the primary key keeps the first created_at)."""
+    return _post("dead_report", {"appid": int(appid), "reporter": reporter},
+                 upsert_on="appid,reporter")
 
 
 def get_memory(steam_id: str) -> str:

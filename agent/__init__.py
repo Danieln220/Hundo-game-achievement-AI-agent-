@@ -133,12 +133,22 @@ def _frames(steam_id: str):
         return None
 
 
+def _hidden_names(frames: dict, hidden: Optional[list[int]]) -> dict:
+    """{appid: name} for the games the player hid in the app (24.18), owned ones only."""
+    if not hidden:
+        return {}
+    g = frames["games"]
+    g = g[g["appid"].isin(set(hidden))]
+    return {int(a): str(n) for a, n in zip(g["appid"], g["name"])}
+
+
 def run(
     question: str,
     steam_id: Optional[str] = None,
     history: Optional[list[dict]] = None,
     with_insight: bool = False,
     memory: Optional[str] = None,
+    hidden: Optional[list[int]] = None,
 ) -> dict:
     """Load a user's cached Steam snapshot, build the graph, answer the question.
 
@@ -185,6 +195,7 @@ def run(
                 "history": history or [],
                 "with_insight": with_insight,
                 "memory": memory,
+                "hidden": _hidden_names(frames, hidden),
                 "retries": 0,
             })
             result["llm_usage"] = dict(usage)
@@ -209,6 +220,7 @@ def run_stream(
     history: Optional[list[dict]] = None,
     with_insight: bool = False,
     memory: Optional[str] = None,
+    hidden: Optional[list[int]] = None,
 ):
     """Streaming variant of run() for live progress. Yields ("progress", node_name)
     as each graph node fires, then ("result", final_state) at the end. The fast
@@ -252,6 +264,7 @@ def run_stream(
         "history": history or [],
         "with_insight": with_insight,
         "memory": memory,
+        "hidden": _hidden_names(frames, hidden),
         "retries": 0,
         "_token_sink": lambda tok: q.put(("token", tok)),
     }

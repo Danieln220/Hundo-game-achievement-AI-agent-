@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import type { Card, LibGame, LibraryData } from "../types";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Card, LibGame, LibGameFull, LibraryData } from "../types";
+import { getLibraryGame, reportDead } from "../api";
+import { loadHidden, saveHidden, pickNext, stalledGames, type Hidden, type HideReason } from "../hidden";
 import { C, tierOf, tierColor, pctLabel, HOLO, onImgError } from "../tcTheme";
 import { tickKeys } from "../ticks";
 
@@ -40,9 +42,41 @@ export default function PlanHome({ lib, steamId, onRoadmap, onAsk, onCard, onGam
   onCard: (c: Card) => void; onGame: (g: LibGame) => void; onOpenCase: () => void;
 }) {
   const p = lib.profile;
-  // The game the plan is for: the curator's "closest to 100%", else the most
-  // complete unfinished game — picked server-side (library._summary).
-  const next = lib.next;
+
+  // Games hidden from the plan (24.18), kept in this browser per profile.
+  const [hidden, setHidden] = useState<Hidden[]>(() => loadHidden(steamId));
+  useEffect(() => { setHidden(loadHidden(steamId)); }, [steamId]);
+  const hiddenSet = useMemo(() => new Set(hidden.map((h) => h.app)), [hidden]);
+  const appOf = useMemo(() => new Map(lib.games.map((g) => [g.game, g.app])), [lib.games]);
+  const [hiding, setHiding] = useState<LibGame | null>(null);
+  const [showHidden, setShowHidden] = useState(false);
+  function hide(g: LibGame, reason: HideReason) {
+    const list = [...hidden.filter((h) => h.app !== g.app), { app: g.app, reason }];
+    setHidden(list);
+    saveHidden(steamId, list);
+    if (reason === "dead") void reportDead(steamId, g.app);
+    setHiding(null);
+  }
+  function unhide(app: number) {
+    const list = hidden.filter((h) => h.app !== app);
+    setHidden(list);
+    saveHidden(steamId, list);
+  }
+
+  // The game the plan is for: the curator's "closest to 100%", picked server-side
+  // (library._summary). If the player hid it, the next closest one, loaded here.
+  const serverNext = lib.next && !hiddenSet.has(lib.next.app) ? lib.next : null;
+  const altGame = useMemo(() => (lib.next && !serverNext ? pickNext(lib.games, hiddenSet) : null),
+    [lib.next, lib.games, hiddenSet, serverNext]);
+  const [alt, setAlt] = useState<LibGameFull | null>(null);
+  useEffect(() => {
+    if (!altGame) { setAlt(null); return; }
+    let live = true;
+    getLibraryGame(steamId, altGame.app).then((g) => { if (live) setAlt(g); }).catch(() => { if (live) setAlt(null); });
+    return () => { live = false; };
+  }, [steamId, altGame]);
+  const next = serverNext ?? (alt && altGame && alt.app === altGame.app ? alt : null);
+  const loadingNext = !serverNext && !!altGame && !next;
 
   // Locked achievements, easiest first (highest global unlock rate). The
   // meta-achievement ("obtain all …") goes last and isn't checkable — it
@@ -68,11 +102,12 @@ export default function PlanHome({ lib, steamId, onRoadmap, onAsk, onCard, onGam
   const checkable = plan.quick.length + plan.grind.length;
   const done = [...plan.quick, ...plan.grind].filter((a) => checked.has(tk(a))).length;
 
-  const stalled = lib.curator.stalled.flatMap((s) => {
-    const g = lib.games.find((x) => x.game === s.game);
-    return g ? [{ ...s, g }] : [];
-  });
-  const quickAnywhere = lib.curator.quickCards.slice(0, 4);
+  const stalled = (hiddenSet.size
+    ? stalledGames(lib.games, hiddenSet, lib.curator.stalled.length)
+    : lib.curator.stalled.flatMap((s) => lib.games.filter((x) => x.game === s.game))
+  ).map((g) => ({ g }));
+  const quickAnywhere = lib.curator.quickCards.filter((c) => !hiddenSet.has(appOf.get(c.game) ?? -1)).slice(0, 4);
+  const hiddenGames = hidden.map((h) => ({ ...h, game: lib.games.find((g) => g.app === h.app)?.game ?? `App ${h.app}` }));
   const rarest = lib.curator.rarest[0];
   const circ = 2 * Math.PI * 32;
   const circSmall = 2 * Math.PI * 26;
@@ -102,6 +137,7 @@ export default function PlanHome({ lib, steamId, onRoadmap, onAsk, onCard, onGam
                 <div style={{ display: "flex", flexDirection: "column", gap: 8, flex: "none" }}>
                   <button onClick={() => onRoadmap(next.game)} style={goldBtn}>Build the full roadmap</button>
                   <button onClick={() => onGame(next)} style={{ ...ghostBtn, padding: "8px 16px", fontSize: 12.5 }}>Open in the case</button>
+                  <button onClick={() => setHiding(next)} style={{ ...ghostBtn, padding: "6px 16px", fontSize: 11.5, color: C.inkDim, background: "none" }}>Hide this game</button>
                 </div>
               </div>
 
@@ -163,7 +199,9 @@ export default function PlanHome({ lib, steamId, onRoadmap, onAsk, onCard, onGam
             </>
           ) : (
             <div style={{ padding: 32, textAlign: "center", color: C.inkDim, fontFamily: FONT_MONO, fontSize: 13 }}>
-              Every game with achievements is at 100% — nothing left to plan. Ask the curator what to play next.
+              {loadingNext ? "Loading your next game…"
+                : lib.next ? "Every unfinished game is hidden — unhide one below, or ask the curator what to play next."
+                : "Every game with achievements is at 100% — nothing left to plan. Ask the curator what to play next."}
             </div>
           )}
         </section>
@@ -190,6 +228,7 @@ export default function PlanHome({ lib, steamId, onRoadmap, onAsk, onCard, onGam
                   <span className="stall-bar" style={{ width: 52, height: 6, flex: "none", borderRadius: 3, background: C.case2, overflow: "hidden" }}><span style={{ display: "block", height: "100%", width: `${g.pct.toFixed(1)}%`, background: C.gold }} /></span>
                   <span style={{ fontFamily: FONT_MONO, fontSize: 11.5, color: "#a9b2c6", width: 44, textAlign: "right", flex: "none" }}>{g.pct.toFixed(1)}%</span>
                   <button onClick={() => onRoadmap(g.game)} style={{ ...ghostBtn, padding: "5px 9px", fontSize: 11.5, background: C.case2 }}>Roadmap</button>
+                  <button onClick={() => setHiding(g)} aria-label={`Hide ${g.game}`} title="Hide this game" style={{ ...ghostBtn, padding: "5px 8px", fontSize: 12, color: C.inkDim, background: "none", border: "none" }}>✕</button>
                 </div>
               ))}
             </section>
@@ -233,7 +272,42 @@ export default function PlanHome({ lib, steamId, onRoadmap, onAsk, onCard, onGam
           </div>
         </section>
       )}
+
+      {hiddenGames.length > 0 && (
+        <div style={{ fontFamily: FONT_MONO, fontSize: 11.5, color: C.inkDim, padding: "0 4px" }}>
+          <button onClick={() => setShowHidden(!showHidden)} style={{ background: "none", border: "none", padding: "6px 0", cursor: "pointer", color: C.inkDim, fontFamily: FONT_MONO, fontSize: 11.5 }}>
+            Hidden games ({hiddenGames.length}) · {showHidden ? "close" : "show"}
+          </button>
+          {showHidden && hiddenGames.map((h) => (
+            <div key={h.app} style={{ display: "flex", alignItems: "center", gap: 10, padding: "5px 0" }}>
+              <span style={{ flex: 1, minWidth: 0, color: "#a9b2c6", overflowWrap: "anywhere" }}>{h.game}{h.reason === "dead" ? " · servers shut down" : ""}</span>
+              <button onClick={() => unhide(h.app)} style={{ ...ghostBtn, padding: "4px 10px", fontSize: 11.5 }}>Unhide</button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {hiding && <HideDialog game={hiding.game} onPick={(r) => hide(hiding, r)} onClose={() => setHiding(null)} />}
     </div>
+  );
+}
+
+// "Why hide it?" — only "servers shut down" is reported (anonymously, appid only).
+function HideDialog({ game, onPick, onClose }: { game: string; onPick: (r: HideReason) => void; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => { ref.current?.showModal(); }, []);
+  const opt: React.CSSProperties = { ...ghostBtn, padding: "11px 14px", fontSize: 13.5, textAlign: "left", whiteSpace: "normal" };
+  return (
+    <dialog ref={ref} className="fb" onClose={onClose} aria-labelledby="hide-title"
+      onClick={(e) => { if (e.target === ref.current) ref.current.close(); }} style={{ width: "min(360px, calc(100vw - 32px))", padding: 20 }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <span id="hide-title" style={{ fontFamily: FONT_HEAD, fontWeight: 700, fontSize: 17, overflowWrap: "anywhere" }}>Hide {game}?</span>
+        <span style={{ fontSize: 12.5, color: "#a9b2c6", lineHeight: 1.45 }}>It stops showing in your plan and the curator won't suggest it. You can unhide it any time.</span>
+        <button onClick={() => onPick("dead")} style={opt}>Servers are shut down<br /><span style={{ fontSize: 11.5, color: C.inkDim }}>achievements can't be unlocked anymore — we count this anonymously</span></button>
+        <button onClick={() => onPick("skip")} style={opt}>Not interested</button>
+        <button onClick={() => ref.current?.close()} style={{ ...ghostBtn, background: "none", border: "none", color: C.inkDim }}>Cancel</button>
+      </div>
+    </dialog>
   );
 }
 

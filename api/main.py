@@ -130,7 +130,7 @@ def _sweep_charts() -> int:
     return storage.sweep("charts", CHART_TTL_HOURS * 3600, CHART_MAX_FILES)
 
 # Fields that are large or internal — stripped from /ask responses.
-_DROP_FIELDS = {"schema", "history", "with_insight", "_token_sink"}
+_DROP_FIELDS = {"schema", "history", "with_insight", "_token_sink", "hidden"}
 
 app = FastAPI(title="Hundo API", version="1.0", description="Steam achievement AI analyst")
 
@@ -175,6 +175,7 @@ _RATE_RULES = {
     "/memory": ("memory", [("min", 60, RATE_LIMIT_READ_PER_MIN)]),
     "/demo/plan": ("demo_plan", [("min", 60, RATE_LIMIT_READ_PER_MIN)]),
     "/feedback": ("feedback", [("min", 60, 3), ("day", 86400, 10)]),
+    "/report/dead": ("report", [("min", 60, 10), ("day", 86400, 50)]),
 }
 
 
@@ -308,8 +309,10 @@ def _answer_cache_key(req: "AskReq", memory: str, steam_id: Optional[str] = None
     ver = snapshot_version(resolved) if resolved else snapshot_version()
     if not ver:
         return None
+    # Hidden games (24.18) change the picks, so they're part of the key.
+    hid = ",".join(map(str, sorted(req.hidden))) if req.hidden else ""
     h = hashlib.sha1(
-        f"{_norm_question(req.question)}|{_memory_fingerprint(memory)}|{int(req.with_insight)}".encode()
+        f"{_norm_question(req.question)}|{_memory_fingerprint(memory)}|{int(req.with_insight)}|{hid}".encode()
     ).hexdigest()
     return f"ans:{sid}:{ver}:{h}"
 
@@ -358,6 +361,9 @@ def _answer_cache_put(key: Optional[str], serialized: dict) -> None:
 
 # ── Request models ────────────────────────────────────────────────────────────
 
+_MAX_HIDDEN = 500
+
+
 class SessionReq(BaseModel):
     profile: str                       # alias, custom URL, profile link, or SteamID64
 
@@ -367,6 +373,17 @@ class AskReq(BaseModel):
     steam_id: Optional[str] = None     # None → server's default STEAM_ID
     history: Optional[list[dict]] = None
     with_insight: bool = True
+    hidden: Optional[list[int]] = None  # appids hidden in the app (24.18); kept in the browser
+
+    @field_validator("hidden")
+    @classmethod
+    def _clip_hidden(cls, v):
+        # Trimmed, never rejected (a stale browser list must not break asking):
+        # positive appids only, deduped, at most _MAX_HIDDEN.
+        if not v:
+            return None
+        out = sorted({a for a in v if 0 < a < 2**32})[:_MAX_HIDDEN]
+        return out or None
 
     @field_validator("history")
     @classmethod
@@ -520,6 +537,31 @@ def feedback(req: FeedbackReq):
     pinged = _feedback_ping(row)
     if not (saved or pinged):
         raise HTTPException(status_code=503, detail="Couldn't send that just now — please try again in a minute.")
+    return {"ok": True}
+
+
+# ── 24.18 "servers shut down" reports (hide-game button) ─────────────────────
+class DeadReportReq(BaseModel):
+    appid: int
+    steam_id: str
+
+
+def _reporter(steam_id: str) -> str:
+    """Stable, non-reversible id for one reporting profile: counts distinct people
+    without storing the Steam ID (keyed by the server secret)."""
+    key = (AUTH_SECRET or "dev").encode()
+    return hmac.new(key, f"report:{steam_id}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
+@app.post("/report/dead")
+def report_dead(req: DeadReportReq):
+    """Anonymous vote that a game's servers are shut down. Only for a game in the
+    reporting profile's own library, so nobody can vote on arbitrary appids."""
+    sid = _sid(req.steam_id)
+    frames = load_frames(sid) if has_snapshot(sid) else None
+    if not frames or req.appid not in set(frames["games"]["appid"]):
+        raise HTTPException(status_code=400, detail="That game isn't in this library.")
+    db.save_dead_report(req.appid, _reporter(sid))
     return {"ok": True}
 
 
@@ -1077,7 +1119,7 @@ def ask(req: AskReq, request: Request):
     sid, demo = _resolve_ask(req)
     # Deterministic fast-path (19.3): common shapes answered straight from the
     # snapshot — no LLM, no memory read/update (nothing durable to distill).
-    fast = fast_answer(req.question, sid)
+    fast = fast_answer(req.question, sid, req.hidden)
     if fast:
         _log_ask(sid, demo, req.question, fast.get("route"),
                      int((time.perf_counter() - t0) * 1000))
@@ -1106,6 +1148,7 @@ def ask(req: AskReq, request: Request):
         history=req.history,
         with_insight=req.with_insight,
         memory=mem,
+        hidden=req.hidden,
     )
     _record_spend(result.get("llm_usage"))
     _log_ask(sid, demo, req.question, result.get("route"),
@@ -1131,7 +1174,7 @@ def ask_stream(req: AskReq, request: Request):
         t0 = time.perf_counter()
         sid, demo = _resolve_ask(req)
         # Deterministic fast-path (19.3): instant single result event, no LLM.
-        fast = fast_answer(req.question, sid)
+        fast = fast_answer(req.question, sid, req.hidden)
         if fast:
             _log_ask(sid, demo, req.question, fast.get("route"),
                          int((time.perf_counter() - t0) * 1000))
@@ -1160,6 +1203,7 @@ def ask_stream(req: AskReq, request: Request):
             history=req.history,
             with_insight=req.with_insight,
             memory=mem,
+            hidden=req.hidden,
         ):
             if kind == "progress":
                 yield _sse("progress", {"node": payload})

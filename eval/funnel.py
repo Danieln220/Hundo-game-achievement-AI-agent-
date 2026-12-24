@@ -99,6 +99,21 @@ def _feedback(since_iso: str) -> tuple[int, int] | None:
     return (sum((x.get("created_at") or "") >= since_iso for x in rows), len({x["email"] for x in rows if x.get("email")}))
 
 
+def _dead_reports(since_iso: str) -> str | None:
+    """24.18 line: "servers shut down" reports. None if the table isn't there yet."""
+    import requests
+    from config import SUPABASE_URL, SUPABASE_SERVICE_KEY
+    try:
+        r = requests.get(f"{SUPABASE_URL}/rest/v1/dead_report", timeout=20, params={"select": "appid,created_at"},
+                         headers={"apikey": SUPABASE_SERVICE_KEY, "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"})
+        r.raise_for_status()
+        rows = r.json()   # ponytail: every row; fine below ~1000 — count server-side then
+    except Exception:
+        return None
+    new = sum((x.get("created_at") or "") >= since_iso for x in rows)
+    return f"Dead-game reports: {new} new · {len({x['appid'] for x in rows})} games reported in total"
+
+
 def _balance() -> float | None:
     import requests
     from config import LLM_API_KEY
@@ -147,6 +162,9 @@ def main() -> None:
     since = (datetime.now(timezone.utc) - timedelta(hours=a.hours)).strftime("%Y-%m-%dT%H:%M:%S")
     text = render(summarize(_rows(since), STEAM_ID, LLM_PRICE_PER_M, LLM_DAILY_BUDGET_USD),
                   a.hours, LLM_DAILY_BUDGET_USD, _balance(), _feedback(since))
+    dead = _dead_reports(since)
+    if dead:
+        text += "\n" + dead
     print(text)
     if a.post:
         import requests

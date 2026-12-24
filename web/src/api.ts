@@ -8,6 +8,7 @@ import type {
   SessionStatus,
   Turn,
 } from "./types";
+import { hiddenAppids } from "./hidden";
 
 // Strip any trailing slash so `BASE + "/session"` never becomes "…//session"
 // (a double slash 404s on FastAPI).
@@ -223,7 +224,12 @@ export async function clearMemory(steamId: string): Promise<void> {
 }
 
 export const ask = (question: string, steam_id: string, history: Turn[]) =>
-  post<AskResult>("/ask", { question, steam_id, history, with_insight: true });
+  post<AskResult>("/ask", { question, steam_id, history, with_insight: true, hidden: hiddenAppids(steam_id) });
+
+// 24.18: anonymous "servers shut down" vote for a game in this library. Best-effort —
+// hiding works locally whether or not this lands.
+export const reportDead = (steam_id: string, appid: number) =>
+  post<{ ok: boolean }>("/report/dead", { steam_id, appid }).catch(() => undefined);
 
 export const chart = (result: AskResult, signal?: AbortSignal) =>
   post<{ chart_spec: ChartSpec | null; chart_url: string | null }>("/chart", { result }, signal);
@@ -243,7 +249,7 @@ export async function askStream(
   const res = await fetch(BASE + "/ask/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders(steam_id) },
-    body: JSON.stringify({ question, steam_id, history, with_insight: true }),
+    body: JSON.stringify({ question, steam_id, history, with_insight: true, hidden: hiddenAppids(steam_id) }),
     signal,
   });
   // Keep the server's message (429 detail, 404, 400) instead of a bare status —

@@ -178,6 +178,32 @@ def main() -> None:
     ans = _easy_wins("easiest achievements", _build_ctx(fresh)) or ""
     check("nothing played -> whole library, and says so", "Launch Untouched" in ans and "whole library" in ans, ans)
 
+    # ── 24.18: games the player HID are never picked; totals still count them ──
+    from agent.fastpath import _closest, _next_target, _stalled, _totals
+    lib = tiny([(1, "Dead Server", 500), (2, "Alive Game", 500)],
+               [(1, "D1", 90.0), (1, "D2", 80.0), (1, "D3", 70.0), (2, "A1", 60.0), (2, "A2", 50.0),
+                (2, "A3", 40.0), (2, "A4", 30.0), (2, "A5", 20.0), (2, "A6", 10.0), (2, "A7", 5.0),
+                (2, "A8", 4.0), (2, "A9", 3.0), (2, "A10", 2.0), (2, "A11", 1.0)],
+               {"D1", "D2", "A1"})           # Dead 67% (closest, fewest left); Alive 9% (stalled)
+    open_ctx, hid_ctx = _build_ctx(lib), _build_ctx(lib, hidden=[1])
+    for label, fn, q in [("closest", _closest, "closest to 100%"), ("next target", _next_target, "what should i play"),
+                         ("easy wins", _easy_wins, "easiest achievements")]:
+        before, after = fn(q, open_ctx) or "", fn(q, hid_ctx) or ""
+        check(f"hidden: {label} drops the hidden game", "Dead Server" in before
+              and "Dead Server" not in after and "D3" not in after and "Alive Game" in after, f"{before!r} -> {after!r}")
+    st_open, st_hid = _stalled("stalled", open_ctx) or "", _stalled("stalled", _build_ctx(lib, hidden=[2])) or ""
+    check("hidden: stalled drops the hidden game", "Alive Game" in st_open and "Alive Game" not in st_hid,
+          f"{st_open!r} -> {st_hid!r}")
+    check("hidden: totals still count hidden games",
+          _totals("how many achievements have I unlocked", open_ctx) == _totals("how many achievements have I unlocked", hid_ctx))
+    check("hidden: empty list changes nothing",
+          _easy_wins("easiest achievements", _build_ctx(lib, hidden=[])) == _easy_wins("easiest achievements", open_ctx))
+    aud_open, aud_hid = _audit_metrics(lib), _audit_metrics(lib, hidden=[1])
+    check("hidden: audit picks skip it, totals don't",
+          aud_open["focus"]["game"] == "Dead Server" and aud_hid["focus"]["game"] == "Alive Game"
+          and all(w["game"] != "Dead Server" for w in aud_hid["easy_wins"])
+          and aud_hid["total_unlocked"] == aud_open["total_unlocked"], str(aud_hid.get("focus")))
+
     # ── speed ────────────────────────────────────────────────────────────────
     t0 = time.perf_counter()
     fast_answer("What's my rarest achievement?")
